@@ -11,9 +11,17 @@ import com.agent.mobile.data.model.ProviderType
 import java.security.GeneralSecurityException
 
 class PreferenceManager(
-    context: Context,
+    private val context: Context,
     prefsOverride: SharedPreferences? = null
 ) {
+
+    /** Context window of the on-device model as set up by AMC (tokens); the smallest supported one if unknown. */
+    fun loadLocalContextTokens(): Int {
+        val store = com.agent.mobile.local.LocalSetupStore(
+            context.getSharedPreferences(com.agent.mobile.local.LocalSetupStore.PREFS_NAME, Context.MODE_PRIVATE)
+        )
+        return store.load().ctx.takeIf { it > 0 } ?: com.agent.mobile.local.LocalModelCatalog.MIN_CTX
+    }
 
     private val prefs: SharedPreferences = prefsOverride ?: try {
         val masterKey = MasterKey.Builder(context)

@@ -398,6 +398,7 @@ class TermuxBridgeClient(
     fun connect(authToken: String = token) {
         this.token = authToken
         this.isManualDisconnect = false
+        registerNetworkCallback() // disconnect() removed it
         this.isAutoReconnectEnabled = true
         this.reconnectAttempts = 0
 
@@ -417,6 +418,7 @@ class TermuxBridgeClient(
     fun forceReconnect(authToken: String = token) {
         this.token = authToken
         this.isManualDisconnect = false
+        registerNetworkCallback() // disconnect() removed it
         this.isAutoReconnectEnabled = true
         this.reconnectAttempts = 0
         reconnectJob?.cancel()
@@ -740,14 +742,7 @@ class TermuxBridgeClient(
         pendingExecutions.clear()
         executionBuffers.clear()
         executionChunkCallbacks.clear()
-        pendingLlmActions.values.forEach { it.complete(LlmActionResult(false, reason, emptyMap())) }
-        pendingLlmActions.clear()
-        pendingPings.values.forEach { it.completeExceptionally(IllegalStateException(reason)) }
-        pendingPings.clear()
-        pendingFileReads.values.forEach { it.completeExceptionally(IllegalStateException(reason)) }
-        pendingFileReads.clear()
-        pendingFileWrites.values.forEach { it.completeExceptionally(IllegalStateException(reason)) }
-        pendingFileWrites.clear()
+        failRequests(reason)
     }
 
     private fun parseSystemInfo(json: JSONObject): TermuxSystemInfo {
@@ -820,16 +815,20 @@ class TermuxBridgeClient(
                 "stdout" -> {
                     val execId = json.optString("execution_id")
                     val data = json.optString("data")
-                    val buffers = executionBuffers.getOrPut(execId) { ExecutionBuffers() }
-                    buffers.stdout.append(data)
+                    // Only for commands somebody waits for: late output after a timeout would stay in memory forever.
+                    if (pendingExecutions.containsKey(execId)) {
+                        executionBuffers.getOrPut(execId) { ExecutionBuffers() }.stdout.append(data)
+                    }
                     executionChunkCallbacks[execId]?.invoke(data)
                     terminalOutputEvents.tryEmit(Pair(execId, data))
                 }
                 "stderr" -> {
                     val execId = json.optString("execution_id")
                     val data = json.optString("data")
-                    val buffers = executionBuffers.getOrPut(execId) { ExecutionBuffers() }
-                    buffers.stderr.append(data)
+                    // Only for commands somebody waits for: late output after a timeout would stay in memory forever.
+                    if (pendingExecutions.containsKey(execId)) {
+                        executionBuffers.getOrPut(execId) { ExecutionBuffers() }.stderr.append(data)
+                    }
                     executionChunkCallbacks[execId]?.invoke(data)
                     terminalOutputEvents.tryEmit(Pair(execId, data))
                 }
@@ -907,6 +906,8 @@ class TermuxBridgeClient(
                     if (reqId.isNotEmpty()) {
                         pendingFileReads.remove(reqId)?.completeExceptionally(Exception(err))
                         pendingFileWrites.remove(reqId)?.completeExceptionally(Exception(err))
+                        pendingJobRequests.remove(reqId)?.completeExceptionally(java.io.IOException(err))
+                        pendingLlmActions.remove(reqId)?.complete(LlmActionResult(false, err, emptyMap()))
                     } else if (path.isNotEmpty()) {
                         pendingFileReads.remove(path)?.completeExceptionally(Exception(err))
                         pendingFileWrites.remove(path)?.completeExceptionally(Exception(err))

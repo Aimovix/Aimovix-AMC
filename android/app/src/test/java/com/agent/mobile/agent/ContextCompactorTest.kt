@@ -86,4 +86,35 @@ class ContextCompactorTest {
         val root = ChatMessage(id = "root", role = MessageRole.USER, text = "Hi")
         assertEquals("Hi", engine.prepareContextMessages(listOf(root), pinned = null).single().text)
     }
+
+    /** On-device models have a small context: the whole window has to fit, however long the outputs are. */
+    @Test
+    fun theLocalBudgetHoldsEvenWithHugeToolOutputs() {
+        val task = ChatMessage(role = MessageRole.USER, text = "Find the error in my logs")
+        val messages = listOf(task) + (1..6).flatMap { i ->
+            val call = ToolCall(id = "h$i", name = "read_file", arguments = mapOf("path" to "/log$i"))
+            val out = "start$i " + "x".repeat(20_000) + " end$i"
+            listOf(
+                ChatMessage(role = MessageRole.ASSISTANT, text = "", toolCalls = listOf(call), toolCall = call),
+                ChatMessage(role = MessageRole.TOOL, text = out, toolResult = ToolResult(toolCallId = "h$i", command = "/log$i", stdout = out, exitCode = 0))
+            )
+        }
+        val budget = AutonomousAgentEngine.localContextChars(ctxTokens = 8_192, fixedChars = 16_000)
+        val window = engine.prepareContextMessages(messages, maxCharBudget = budget, tight = true)
+        val sent = window.sumOf { m -> m.toolResult?.let { it.stdout.length + it.stderr.length } ?: m.text.length }
+        assertTrue("$sent of $budget characters", sent <= budget)
+        assertEquals("The task stays", task.text, window.first().text)
+        val last = window.last().toolResult!!.stdout
+        assertTrue("The newest output keeps its start and end", last.contains("start6") && last.contains("end6"))
+        assertToolPairsValid(window)
+    }
+
+    @Test
+    fun theLocalBudgetGrowsWithTheModelsContext() {
+        val small = AutonomousAgentEngine.localContextChars(8_192, 16_000)
+        val large = AutonomousAgentEngine.localContextChars(32_768, 16_000)
+        assertTrue(small in 5_000..12_000)
+        assertTrue(large > 50_000)
+        assertEquals(AutonomousAgentEngine.DEFAULT_CONTEXT_CHARS, AutonomousAgentEngine.localContextChars(1_000_000, 16_000))
+    }
 }
