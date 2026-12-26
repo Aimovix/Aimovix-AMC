@@ -30,7 +30,9 @@ import java.util.Locale
 @Composable
 fun VoiceInputButton(
     onSpeechResult: (String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    /** Called right before listening starts. */
+    onStart: () -> Unit = {}
 ) {
     val context = LocalContext.current
     var isListening by remember { mutableStateOf(false) }
@@ -47,6 +49,7 @@ fun VoiceInputButton(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
         if (granted) {
+            onStart()
             startListening(context, speechRecognizer, onListeningChange = { isListening = it }, onResult = onSpeechResult)
         } else {
             Toast.makeText(context, "Microphone permission required", Toast.LENGTH_SHORT).show()
@@ -74,6 +77,7 @@ fun VoiceInputButton(
                 ) == PackageManager.PERMISSION_GRANTED
 
                 if (hasPermission) {
+                    onStart()
                     startListening(context, speechRecognizer, onListeningChange = { isListening = it }, onResult = onSpeechResult)
                 } else {
                     permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
@@ -136,6 +140,12 @@ private fun startListening(
 
         override fun onError(error: Int) {
             onListeningChange(false)
+            val hint = when (error) {
+                SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "Nothing understood. Please try again."
+                SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "Speech recognition has no connection."
+                else -> return
+            }
+            Toast.makeText(context, hint, Toast.LENGTH_SHORT).show()
         }
 
         override fun onBeginningOfSpeech() {}

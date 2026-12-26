@@ -89,6 +89,11 @@ fun ChatScreen(
     newTaskRequest: Long = 0L
 ) {
     val messages by agentEngine.messages.collectAsState()
+    // Tool results are shown inside the message that made the call. As list entries of their own they
+    // would only leave gaps.
+    val shownMessages = remember(messages) { messages.filter { it.role != MessageRole.TOOL } }
+    val toolResults = remember(messages) { messages.mapNotNull { it.toolResult?.takeIf { r -> r.toolCallId.isNotEmpty() } }.associateBy { it.toolCallId } }
+    val activeMessageId = remember(messages) { messages.lastOrNull { it.role == MessageRole.ASSISTANT }?.id }
     val isBusy by agentEngine.isBusy.collectAsState()
     val securityPreset by agentEngine.securityPreset.collectAsState()
     var presetMenuExpanded by remember { mutableStateOf(false) }
@@ -103,7 +108,11 @@ fun ChatScreen(
     val maxSteps by agentEngine.maxSteps.collectAsState()
     val queuedInputs by agentEngine.queuedInputs.collectAsState()
 
-    var inputText by remember { mutableStateOf("") }
+    // Kept while the user looks at another tab and across rotation (very long drafts only in memory).
+    var inputText by rememberSaveable(
+        stateSaver = androidx.compose.runtime.saveable.Saver<String, String>(save = { it.take(MAX_SAVED_DRAFT_CHARS) }, restore = { it })
+    ) { mutableStateOf("") }
+    var textBeforeVoice by remember { mutableStateOf("") }
     var showModelPickerDialog by remember { mutableStateOf(false) }
     var actionMessage by remember { mutableStateOf<ChatMessage?>(null) }
     var showRunsInbox by remember { mutableStateOf(false) }
@@ -183,11 +192,61 @@ fun ChatScreen(
         }
     }
 
-    // Auto-scroll to bottom on new message
-    LaunchedEffect(messages.size) {
-        if (messages.isNotEmpty()) {
-            listState.animateScrollToItem(messages.size - 1)
+    /** Sends the input (keyboard and send button): a task, or an addition to the running one. */
+    fun submit() {
+        if (inputText.isBlank() && pendingImageBase64 == null) return
+        val prompt = inputText.trim().ifEmpty { "Analyze the attached image." }
+        val imgB64 = pendingImageBase64
+        val mime = pendingImageMimeType
+
+        if (prompt.startsWith("/boost", ignoreCase = true) || prompt.startsWith("amc boost", ignoreCase = true)) {
+            inputText = ""
+            pendingImageBitmap = null
+            pendingImageBase64 = null
+            focusManager.clearFocus()
+            coroutineScope.launch {
+                bridgeClient.forceReconnect()
+                val connected = bridgeClient.awaitConnected(3000)
+                val isIgnoringBattery = TermuxBridgeClient.isIgnoringBatteryOptimizations(context, "com.termux")
+                if (connected) {
+                    bridgeClient.triggerBoost()
+                    android.widget.Toast.makeText(context, "Termux background boost requested.", android.widget.Toast.LENGTH_SHORT).show()
+                } else {
+                    android.widget.Toast.makeText(context, "Connecting to Termux... Leave Termux running in the background.", android.widget.Toast.LENGTH_LONG).show()
+                    if (!isIgnoringBattery) {
+                        try {
+                            context.startActivity(TermuxBridgeClient.getTermuxBatterySettingsIntent())
+                        } catch (e: Exception) {
+                            // ignore
+                        }
+                    }
+                }
+            }
+        } else {
+            val accepted = agentEngine.startTask(prompt, imgB64, mime)
+            if (accepted) {
+                inputText = ""
+                pendingImageBitmap = null
+                pendingImageBase64 = null
+                focusManager.clearFocus()
+            }
         }
+    }
+
+    // Auto-scroll to the newest message, unless the user scrolled up to read something. Their own
+    // message and opening another chat always scroll.
+    val chatKey = shownMessages.firstOrNull()?.id
+    var scrolledChat by rememberSaveable { mutableStateOf<String?>(null) }
+    LaunchedEffect(chatKey, shownMessages.size) {
+        val last = shownMessages.lastIndex
+        if (last < 0) return@LaunchedEffect
+        if (scrolledChat != chatKey) {
+            scrolledChat = chatKey
+            listState.scrollToItem(last)
+            return@LaunchedEffect
+        }
+        val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: last
+        if (lastVisible >= last - 3 || shownMessages[last].role == MessageRole.USER) listState.animateScrollToItem(last)
     }
 
     ModalNavigationDrawer(
@@ -504,9 +563,11 @@ fun ChatScreen(
                         }
                     }
 
-                    items(messages, key = { it.id }) { msg ->
+                    items(shownMessages, key = { it.id }) { msg ->
                         MessageBubble(
                             message = msg,
+                            toolResults = toolResults,
+                            active = isBusy && msg.id == activeMessageId,
                             modifier = Modifier
                                 .animateItem()
                                 .pointerInput(msg.id) {
@@ -614,7 +675,7 @@ fun ChatScreen(
                                         leadingIcon = { Icon(Icons.Default.PhotoCamera, contentDescription = null, tint = AccentPrimary) },
                                         onClick = {
                                             showAttachMenu = false
-                                            cameraLauncher.launch(null)
+                                            launchPicker(context) { cameraLauncher.launch(null) }
                                         }
                                     )
                                     DropdownMenuItem(
@@ -622,7 +683,7 @@ fun ChatScreen(
                                         leadingIcon = { Icon(Icons.Default.Image, contentDescription = null, tint = AccentPrimary) },
                                         onClick = {
                                             showAttachMenu = false
-                                            galleryLauncher.launch("image/*")
+                                            launchPicker(context) { galleryLauncher.launch("image/*") }
                                         }
                                     )
                                 }
@@ -656,55 +717,16 @@ fun ChatScreen(
                                 ),
                                 maxLines = 4,
                                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                                keyboardActions = KeyboardActions(
-                                    onSend = {
-                                        if (inputText.isNotBlank() || pendingImageBase64 != null) {
-                                            val prompt = inputText.trim().ifEmpty { "Analyze the attached image." }
-                                            val imgB64 = pendingImageBase64
-                                            val mime = pendingImageMimeType
-
-                                            if (prompt.startsWith("/boost", ignoreCase = true) || prompt.startsWith("amc boost", ignoreCase = true)) {
-                                                inputText = ""
-                                                pendingImageBitmap = null
-                                                pendingImageBase64 = null
-                                                focusManager.clearFocus()
-                                                coroutineScope.launch {
-                                                    bridgeClient.forceReconnect()
-                                                    val connected = bridgeClient.awaitConnected(3000)
-                                                    val isIgnoringBattery = TermuxBridgeClient.isIgnoringBatteryOptimizations(context, "com.termux")
-                                                    if (connected) {
-                                                        bridgeClient.triggerBoost()
-                                                        android.widget.Toast.makeText(context, "Termux background boost requested.", android.widget.Toast.LENGTH_SHORT).show()
-                                                    } else {
-                                                        android.widget.Toast.makeText(context, "Connecting to Termux... Leave Termux running in the background.", android.widget.Toast.LENGTH_LONG).show()
-                                                        if (!isIgnoringBattery) {
-                                                            try {
-                                                                context.startActivity(TermuxBridgeClient.getTermuxBatterySettingsIntent())
-                                                            } catch (e: Exception) {
-                                                                // ignore
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                            } else {
-                                                val accepted = agentEngine.startTask(prompt, imgB64, mime)
-                                                if (accepted) {
-                                                    inputText = ""
-                                                    pendingImageBitmap = null
-                                                    pendingImageBase64 = null
-                                                    focusManager.clearFocus()
-                                                }
-                                            }
-                                        }
-                                    }
-                                )
+                                keyboardActions = KeyboardActions(onSend = { submit() })
                             )
 
                             // Speech-to-Text Microphone
                             VoiceInputButton(
                                 modifier = Modifier.size(36.dp),
+                                onStart = { textBeforeVoice = inputText },
                                 onSpeechResult = { spokenText ->
-                                    inputText = spokenText
+                                    // Partial results replace each other, never what was typed before.
+                                    inputText = if (textBeforeVoice.isBlank()) spokenText else textBeforeVoice.trimEnd() + " " + spokenText
                                 }
                             )
 
@@ -722,42 +744,7 @@ fun ChatScreen(
                                 onClick = {
                                     if (canSend) {
                                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        val prompt = inputText.trim().ifEmpty { "Analyze the attached image." }
-                                        val imgB64 = pendingImageBase64
-                                        val mime = pendingImageMimeType
-
-                                        if (prompt.startsWith("/boost", ignoreCase = true) || prompt.startsWith("amc boost", ignoreCase = true)) {
-                                            inputText = ""
-                                            pendingImageBitmap = null
-                                            pendingImageBase64 = null
-                                            focusManager.clearFocus()
-                                            coroutineScope.launch {
-                                                bridgeClient.forceReconnect()
-                                                val connected = bridgeClient.awaitConnected(3000)
-                                                val isIgnoringBattery = TermuxBridgeClient.isIgnoringBatteryOptimizations(context, "com.termux")
-                                                if (connected) {
-                                                    bridgeClient.triggerBoost()
-                                                    android.widget.Toast.makeText(context, "Termux background boost requested.", android.widget.Toast.LENGTH_SHORT).show()
-                                                } else {
-                                                    android.widget.Toast.makeText(context, "Connecting to Termux... Leave Termux running in the background.", android.widget.Toast.LENGTH_LONG).show()
-                                                    if (!isIgnoringBattery) {
-                                                        try {
-                                                            context.startActivity(TermuxBridgeClient.getTermuxBatterySettingsIntent())
-                                                        } catch (e: Exception) {
-                                                            // ignore
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        } else {
-                                            val accepted = agentEngine.startTask(prompt, imgB64, mime)
-                                            if (accepted) {
-                                                inputText = ""
-                                                pendingImageBitmap = null
-                                                pendingImageBase64 = null
-                                                focusManager.clearFocus()
-                                            }
-                                        }
+                                        submit()
                                     }
                                 },
                                 shape = RoundedCornerShape(8.dp),
@@ -860,10 +847,36 @@ fun ChatScreen(
     }
 }
 
-private fun bitmapToBase64(bitmap: Bitmap): String {
-    val stream = ByteArrayOutputStream()
-    bitmap.compress(Bitmap.CompressFormat.JPEG, 85, stream)
-    return Base64.encodeToString(stream.toByteArray(), Base64.NO_WRAP)
+private const val MAX_SAVED_DRAFT_CHARS = 20_000
+
+/** Opens the camera or gallery; a phone without a matching app gets a message instead of a crash. */
+private fun launchPicker(context: Context, launch: () -> Unit) {
+    try {
+        launch()
+    } catch (e: android.content.ActivityNotFoundException) {
+        android.widget.Toast.makeText(context, "No app for this on the device.", android.widget.Toast.LENGTH_SHORT).show()
+    } catch (e: SecurityException) {
+        android.widget.Toast.makeText(context, "The app could not be opened: ${e.message}", android.widget.Toast.LENGTH_SHORT).show()
+    }
+}
+
+/** Turns a photo upright: cameras store portrait shots sideways plus an EXIF note, which JPEG re-encoding drops. */
+private fun uprightBitmap(context: Context, uri: Uri, bitmap: Bitmap): Bitmap {
+    val degrees = try {
+        context.contentResolver.openInputStream(uri)?.use { stream ->
+            when (android.media.ExifInterface(stream).getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION, 1)) {
+                android.media.ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+                android.media.ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+                android.media.ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+                else -> 0f
+            }
+        } ?: 0f
+    } catch (e: java.io.IOException) {
+        0f
+    }
+    if (degrees == 0f) return bitmap
+    val matrix = android.graphics.Matrix().apply { postRotate(degrees) }
+    return Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
 }
 
 private suspend fun processImageUri(context: Context, uri: Uri): Triple<String, String, Bitmap?>? = withContext(Dispatchers.IO) {
@@ -889,7 +902,7 @@ private suspend fun processImageUri(context: Context, uri: Uri): Triple<String, 
         }
         val bitmap = context.contentResolver.openInputStream(uri)?.use { stream ->
             BitmapFactory.decodeStream(stream, null, decodeOptions)
-        } ?: return@withContext null
+        }?.let { uprightBitmap(context, uri, it) } ?: return@withContext null
 
         val byteStream = ByteArrayOutputStream()
         bitmap.compress(Bitmap.CompressFormat.JPEG, 85, byteStream)

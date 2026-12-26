@@ -20,6 +20,7 @@ import com.agent.mobile.data.model.ChatMessage
 import com.agent.mobile.data.model.MessageRole
 import com.agent.mobile.data.model.MessageStatus
 import com.agent.mobile.data.model.ToolCall
+import com.agent.mobile.data.model.ToolResult
 import com.agent.mobile.ui.chat.markdown.MarkdownText
 import com.agent.mobile.ui.theme.*
 import kotlinx.coroutines.Dispatchers
@@ -35,11 +36,15 @@ fun MessageBubble(
     pendingApproval: Pair<String, ToolCall>? = null,
     onApproveTool: (toolId: String) -> Unit = {},
     onRejectTool: (toolId: String) -> Unit = {},
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    /** Results by tool call id: a turn with several calls keeps the output of each one. */
+    toolResults: Map<String, ToolResult> = emptyMap(),
+    /** The agent is working on this message right now. Calls without a result were interrupted otherwise. */
+    active: Boolean = true
 ) {
     when (message.role) {
         MessageRole.USER -> UserMessage(message, modifier)
-        MessageRole.ASSISTANT -> AssistantMessage(message, pendingApproval, onApproveTool, onRejectTool, modifier)
+        MessageRole.ASSISTANT -> AssistantMessage(message, toolResults, active, pendingApproval, onApproveTool, onRejectTool, modifier)
         MessageRole.SYSTEM -> SystemNote(message.text, modifier)
         MessageRole.TOOL -> Unit // shown inside the assistant message that made the call
     }
@@ -88,6 +93,8 @@ private fun UserMessage(message: ChatMessage, modifier: Modifier) {
 @Composable
 private fun AssistantMessage(
     message: ChatMessage,
+    toolResults: Map<String, ToolResult>,
+    active: Boolean,
     pendingApproval: Pair<String, ToolCall>?,
     onApproveTool: (toolId: String) -> Unit,
     onRejectTool: (toolId: String) -> Unit,
@@ -97,13 +104,16 @@ private fun AssistantMessage(
     Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         if (message.text.isNotEmpty()) {
             MarkdownText(text = message.text)
-        } else if (message.status == MessageStatus.STREAMING && allCalls.isEmpty()) {
+        } else if (active && message.status == MessageStatus.STREAMING && allCalls.isEmpty()) {
             Text(text = "Thinking…", style = MaterialTheme.typography.bodyMedium, color = TextMuted)
         }
 
         if (allCalls.isNotEmpty()) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 val transition = amcContentTransform()
+                fun resultOf(call: ToolCall) = message.toolResult?.takeIf { it.toolCallId == call.id } ?: toolResults[call.id]
+                // Calls run one after the other: the live output belongs to the first one without a result.
+                val runningCallId = if (active) allCalls.firstOrNull { resultOf(it) == null }?.id else null
                 for (tc in allCalls) {
                     // The approval request and the result share one slot, so the swap is a short crossfade.
                     val waitingCall = pendingApproval?.takeIf { it.first == message.id && it.second.id == tc.id }?.second
@@ -119,15 +129,15 @@ private fun AssistantMessage(
                                 onReject = { onRejectTool(tc.id) }
                             )
                         } else {
-                            val matchingResult = if (message.toolResult?.toolCallId == tc.id) message.toolResult else null
+                            val matchingResult = resultOf(tc)
                             StreamingTerminalCard(
                                 toolCall = tc,
                                 toolResult = matchingResult,
-                                liveOutput = if (message.status == MessageStatus.EXECUTING_TOOL) message.streamingTerminalOutput else "",
+                                liveOutput = if (tc.id == runningCallId) message.streamingTerminalOutput else "",
                                 status = if (matchingResult != null) {
                                     if (matchingResult.isError) MessageStatus.ERROR else MessageStatus.COMPLETED
                                 } else {
-                                    message.status
+                                    if (active) MessageStatus.EXECUTING_TOOL else MessageStatus.ERROR
                                 },
                                 startedAt = message.timestamp
                             )

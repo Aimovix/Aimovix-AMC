@@ -15,6 +15,7 @@ import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
@@ -39,6 +40,15 @@ import com.agent.mobile.ui.legal.LegalTexts
 /** The selected bottom tab. Saveable, so rotation or a theme change does not jump back to the chat (#35). */
 @Composable
 internal fun rememberSelectedTab(initial: Int = 0): MutableIntState = rememberSaveable { mutableIntStateOf(initial) }
+
+/**
+ * Keeps each tab's saveable state (typed text, scroll position, handled requests) while another tab
+ * is shown. Without it, coming back to the chat lost the draft and repeated the "New task" shortcut.
+ */
+@Composable
+internal fun KeepTabState(tab: Int, content: @Composable () -> Unit) {
+    rememberSaveableStateHolder().SaveableStateProvider(tab, content)
+}
 
 class MainViewModel : androidx.lifecycle.ViewModel() {
     lateinit var bridgeClient: TermuxBridgeClient
@@ -337,7 +347,7 @@ class MainActivity : ComponentActivity() {
                                 .padding(innerPadding),
                             color = DarkBackground
                         ) {
-                            when (selectedTab) {
+                            KeepTabState(selectedTab) { when (selectedTab) {
                                 0 -> ChatScreen(
                                     agentEngine = agentEngine,
                                     bridgeClient = bridgeClient,
@@ -367,7 +377,7 @@ class MainActivity : ComponentActivity() {
                                     bridgeClient = bridgeClient,
                                     onOpenTutorial = { showTutorial = true }
                                 )
-                            }
+                            } }
                         }
                     }
 
