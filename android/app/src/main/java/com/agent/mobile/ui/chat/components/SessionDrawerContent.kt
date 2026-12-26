@@ -23,7 +23,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.agent.mobile.agent.AutonomousAgentEngine
-import com.agent.mobile.data.model.ChatMessage
 import com.agent.mobile.data.repository.ChatRepository
 import com.agent.mobile.data.storage.db.entity.ChatSession
 import com.agent.mobile.ui.theme.*
@@ -41,7 +40,11 @@ import java.util.Locale
 fun SessionDrawerContent(
     agentEngine: AutonomousAgentEngine,
     chatRepository: ChatRepository?,
-    onCloseDrawer: () -> Unit
+    onCloseDrawer: () -> Unit,
+    /** Runs the action, after asking when it would stop the running task. */
+    onLeaveChat: (() -> Unit) -> Unit = { it() },
+    /** Opens a chat at one message (a search result). */
+    onOpenMessage: (sessionId: String, messageId: String) -> Unit = { id, _ -> agentEngine.switchSession(id) }
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
@@ -49,10 +52,11 @@ fun SessionDrawerContent(
     val currentSession by agentEngine.currentSession.collectAsState()
 
     var searchQuery by remember { mutableStateOf("") }
-    var searchResults by remember { mutableStateOf<List<ChatMessage>>(emptyList()) }
+    var searchResults by remember { mutableStateOf<List<ChatRepository.HistoryHit>>(emptyList()) }
     var isSearching by remember { mutableStateOf(false) }
     var searchJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
 
+    val dateFormat = remember { SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.ENGLISH) }
     var sessionToExport by remember { mutableStateOf<ChatSession?>(null) }
     var showExportDialog by remember { mutableStateOf(false) }
     var pendingExportSessionId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -64,11 +68,51 @@ fun SessionDrawerContent(
     var pendingDelete by remember { mutableStateOf<ChatSession?>(null) }
     val snackbarHostState = remember { SnackbarHostState() }
     val visibleSessions = allSessions.filter { it.id != pendingDelete?.id }
+    var sessionToRename by remember { mutableStateOf<ChatSession?>(null) }
 
-    fun requestDelete(session: ChatSession) {
+    fun markDeleted(session: ChatSession) {
         pendingDelete?.let { agentEngine.deleteSession(it.id) }
         pendingDelete = session
     }
+
+    /** Returns false when the user is asked first because the chat's task is still running. */
+    fun requestDelete(session: ChatSession): Boolean {
+        if (session.id == currentSession?.id && agentEngine.isBusy.value) {
+            onLeaveChat {
+                coroutineScope.launch {
+                    agentEngine.stopExecution(silent = true)
+                    markDeleted(session)
+                }
+            }
+            return false
+        }
+        markDeleted(session)
+        return true
+    }
+
+    @Composable
+    fun ChatRow(session: ChatSession) = SessionRow(
+        session = session,
+        selected = currentSession?.id == session.id,
+        dateFormat = dateFormat,
+        onOpen = {
+            if (currentSession?.id == session.id) {
+                onCloseDrawer()
+            } else {
+                onLeaveChat {
+                    agentEngine.switchSession(session.id)
+                    onCloseDrawer()
+                }
+            }
+        },
+        onRename = { sessionToRename = session },
+        onPin = { agentEngine.setSessionPinned(session.id, !session.pinned) },
+        onExport = {
+            sessionToExport = session
+            showExportDialog = true
+        },
+        onDelete = { requestDelete(session) }
+    )
 
     LaunchedEffect(pendingDelete?.id) {
         val target = pendingDelete ?: return@LaunchedEffect
@@ -123,8 +167,6 @@ fun SessionDrawerContent(
         }
     }
 
-    val dateFormat = remember { SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.ENGLISH) }
-
     ModalDrawerSheet(
         drawerContainerColor = DarkBackground,
         drawerContentColor = TextWhite,
@@ -152,8 +194,10 @@ fun SessionDrawerContent(
 
                 Button(
                     onClick = {
-                        agentEngine.createNewSession()
-                        onCloseDrawer()
+                        onLeaveChat {
+                            agentEngine.createNewSession()
+                            onCloseDrawer()
+                        }
                     },
                     modifier = Modifier.fillMaxWidth(),
                     shape = MaterialTheme.shapes.medium,
@@ -175,7 +219,7 @@ fun SessionDrawerContent(
                             isSearching = true
                             searchJob = coroutineScope.launch {
                                 kotlinx.coroutines.delay(300L)
-                                searchResults = chatRepository?.searchMessages(q) ?: emptyList()
+                                searchResults = chatRepository?.searchHistory(q, limit = 30) ?: emptyList()
                                 isSearching = false
                             }
                         } else {
@@ -213,12 +257,9 @@ fun SessionDrawerContent(
                 HorizontalDivider(color = BorderSubtle, modifier = Modifier.padding(vertical = 12.dp))
 
                 if (searchQuery.isNotBlank()) {
-                    Text(
-                        text = "Results (${searchResults.size})",
-                        style = MaterialTheme.typography.labelMedium,
-                        modifier = Modifier.padding(bottom = 8.dp)
-                    )
-                    if (searchResults.isEmpty()) {
+                    val byTitle = visibleSessions.filter { it.title.contains(searchQuery.trim(), ignoreCase = true) }
+                    val hits = searchResults.filter { it.sessionId != pendingDelete?.id }
+                    if (byTitle.isEmpty() && hits.isEmpty() && !isSearching) {
                         Box(modifier = Modifier.fillMaxWidth().padding(vertical = 20.dp), contentAlignment = Alignment.Center) {
                             Text("No matches", style = MaterialTheme.typography.bodyMedium, color = TextMuted)
                         }
@@ -227,21 +268,31 @@ fun SessionDrawerContent(
                             modifier = Modifier.fillMaxSize(),
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            items(searchResults) { result ->
+                            items(byTitle, key = { it.id }) { session -> ChatRow(session) }
+                            items(hits) { result ->
                                 Surface(
+                                    onClick = {
+                                        val open = {
+                                            onOpenMessage(result.sessionId, result.messageId)
+                                            onCloseDrawer()
+                                        }
+                                        if (result.sessionId == currentSession?.id) open() else onLeaveChat(open)
+                                    },
                                     shape = MaterialTheme.shapes.small,
                                     color = DarkCard,
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Column(modifier = Modifier.padding(10.dp)) {
                                         Text(
-                                            text = result.role.name.lowercase().replaceFirstChar { it.uppercase() } + " · " + dateFormat.format(Date(result.timestamp)),
+                                            text = result.sessionTitle + " · " + dateFormat.format(Date(result.timestamp)),
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = AccentPrimary
+                                            color = AccentPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                         Spacer(modifier = Modifier.height(3.dp))
                                         Text(
-                                            text = result.text.ifEmpty { result.streamingTerminalOutput }.take(150),
+                                            text = excerpt(result.text, searchQuery),
                                             style = MaterialTheme.typography.bodySmall.copy(color = TextWhite),
                                             maxLines = 3,
                                             overflow = TextOverflow.Ellipsis
@@ -261,22 +312,7 @@ fun SessionDrawerContent(
                         modifier = Modifier.fillMaxSize(),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        items(visibleSessions, key = { it.id }) { session ->
-                            SessionRow(
-                                session = session,
-                                selected = currentSession?.id == session.id,
-                                dateFormat = dateFormat,
-                                onOpen = {
-                                    agentEngine.switchSession(session.id)
-                                    onCloseDrawer()
-                                },
-                                onExport = {
-                                    sessionToExport = session
-                                    showExportDialog = true
-                                },
-                                onDelete = { requestDelete(session) }
-                            )
-                        }
+                        items(visibleSessions, key = { it.id }) { session -> ChatRow(session) }
                     }
                 }
             }
@@ -293,6 +329,17 @@ fun SessionDrawerContent(
                 )
             }
         }
+    }
+
+    sessionToRename?.let { session ->
+        RenameChatDialog(
+            title = session.title,
+            onRename = {
+                agentEngine.renameSession(session.id, it)
+                sessionToRename = null
+            },
+            onDismiss = { sessionToRename = null }
+        )
     }
 
     // Export Format Selection Dialog
@@ -361,22 +408,62 @@ fun SessionDrawerContent(
     }
 }
 
-/** One chat in the list: tap to open, swipe left or use the bin to delete (undoable). */
+/** The part of [text] around the first match of [query], so a hit in a long message is visible. */
+internal fun excerpt(text: String, query: String): String {
+    val flat = text.replace(Regex("\\s+"), " ").trim()
+    val at = flat.indexOf(query.trim(), ignoreCase = true)
+    val start = if (at <= 40) 0 else at - 40
+    return (if (start > 0) "…" else "") + flat.substring(start).take(150)
+}
+
+@Composable
+internal fun RenameChatDialog(title: String, onRename: (String) -> Unit, onDismiss: () -> Unit) {
+    var name by remember { mutableStateOf(title) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = DarkCard,
+        title = { Text("Rename chat", color = TextWhite, style = MaterialTheme.typography.titleMedium) },
+        text = {
+            OutlinedTextField(
+                value = name,
+                onValueChange = { name = it.take(AutonomousAgentEngine.MAX_TITLE_CHARS) },
+                label = { Text("Name") },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                shape = MaterialTheme.shapes.small,
+                colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = AccentPrimary, unfocusedBorderColor = BorderSubtle)
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = { onRename(name) }, enabled = name.isNotBlank()) {
+                Text("Save", color = if (name.isNotBlank()) AccentPrimary else TextMuted, style = MaterialTheme.typography.labelLarge)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel", color = TextMuted, style = MaterialTheme.typography.labelLarge) }
+        }
+    )
+}
+
+/** One chat in the list: tap to open, swipe left to delete (undoable), everything else in its menu. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SessionRow(
+internal fun SessionRow(
     session: ChatSession,
     selected: Boolean,
     dateFormat: SimpleDateFormat,
     onOpen: () -> Unit,
+    onRename: () -> Unit,
+    onPin: () -> Unit,
     onExport: () -> Unit,
-    onDelete: () -> Unit
+    /** Returns true when the chat left the list at once. */
+    onDelete: () -> Boolean
 ) {
+    var menuOpen by remember { mutableStateOf(false) }
     val dismissState = rememberSwipeToDismissBoxState(
         confirmValueChange = { value ->
             if (value == SwipeToDismissBoxValue.EndToStart) {
                 onDelete()
-                true
             } else {
                 false
             }
@@ -424,6 +511,10 @@ private fun SessionRow(
                     )
                     Spacer(modifier = Modifier.height(2.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (session.pinned) {
+                            Icon(Icons.Default.PushPin, contentDescription = "Pinned", tint = AccentPrimary, modifier = Modifier.size(12.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                        }
                         Text(
                             text = dateFormat.format(Date(session.updatedAt)),
                             style = MaterialTheme.typography.labelSmall,
@@ -438,11 +529,25 @@ private fun SessionRow(
                         }
                     }
                 }
-                IconButton(onClick = onExport, modifier = Modifier.size(36.dp)) {
-                    Icon(Icons.Default.FileDownload, contentDescription = "Export chat", tint = TextMuted, modifier = Modifier.size(18.dp))
-                }
-                IconButton(onClick = onDelete, modifier = Modifier.size(36.dp)) {
-                    Icon(Icons.Default.Delete, contentDescription = "Delete chat", tint = TextMuted, modifier = Modifier.size(18.dp))
+                Box {
+                    IconButton(onClick = { menuOpen = true }) {
+                        Icon(Icons.Default.MoreVert, contentDescription = "Options for ${session.title}", tint = TextMuted, modifier = Modifier.size(20.dp))
+                    }
+                    DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }, containerColor = DarkCardElevated) {
+                        @Composable
+                        fun Entry(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, onClick: () -> Unit) = DropdownMenuItem(
+                            text = { Text(label, style = MaterialTheme.typography.bodyMedium, color = TextWhite) },
+                            leadingIcon = { Icon(icon, contentDescription = null, tint = TextSecondary, modifier = Modifier.size(18.dp)) },
+                            onClick = {
+                                menuOpen = false
+                                onClick()
+                            }
+                        )
+                        Entry(if (session.pinned) "Unpin" else "Pin to top", Icons.Default.PushPin, onPin)
+                        Entry("Rename", Icons.Default.Edit, onRename)
+                        Entry("Export", Icons.Default.FileDownload, onExport)
+                        Entry("Delete", Icons.Default.Delete) { onDelete() }
+                    }
                 }
             }
         }

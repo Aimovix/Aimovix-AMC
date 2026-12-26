@@ -66,6 +66,9 @@ class AutonomousAgentEngine(
         /** Start of notes the app adds to the conversation as USER messages (not the user's own words). */
         const val AGENT_NOTE_PREFIX = "[AMC]"
 
+        /** Longest name a chat can get. */
+        const val MAX_TITLE_CHARS = 80
+
         /** Upper bound for unattended runs so a background job always finishes in time. */
         const val UNATTENDED_MAX_STEPS = 25
         const val UNATTENDED_TIMEOUT_MS = 9 * 60_000L
@@ -495,6 +498,19 @@ class AutonomousAgentEngine(
         }
     }
 
+    /** Renames a chat. An empty name is ignored. */
+    fun renameSession(sessionId: String, title: String) {
+        val name = title.replace(Regex("\\s+"), " ").trim().take(MAX_TITLE_CHARS)
+        if (name.isEmpty()) return
+        _currentSession.update { if (it?.id == sessionId) it.copy(title = name) else it }
+        scope.launch { chatRepository?.renameSession(sessionId, name) }
+    }
+
+    fun setSessionPinned(sessionId: String, pinned: Boolean) {
+        _currentSession.update { if (it?.id == sessionId) it.copy(pinned = pinned) else it }
+        scope.launch { chatRepository?.setPinned(sessionId, pinned) }
+    }
+
     fun deleteSession(sessionId: String) {
         scope.launch {
             if (_currentSession.value?.id == sessionId) {
@@ -585,11 +601,48 @@ class AutonomousAgentEngine(
             _queuedInputs.value = steeringQueue.size
             return true
         }
+        launchTask(userMessage)
+        return true
+    }
 
+    /**
+     * True when [messageId] belongs to the latest answer and that answer can be produced again:
+     * nothing is running and it did not use tools. Repeating tool calls could do things twice.
+     */
+    fun canRegenerate(messageId: String): Boolean {
+        if (!_isInitialized.value || _isBusy.value || _isStopping.value) return false
+        val list = _messages.value
+        val request = regenerableRequestIndex(list)
+        return request >= 0 && list.indexOfFirst { it.id == messageId } > request
+    }
+
+    /** Replaces the latest answer by a new one to the same request. */
+    fun regenerateLastAnswer(): Boolean {
+        val list = _messages.value
+        if (list.isEmpty() || !canRegenerate(list.last().id)) return false
+        val request = regenerableRequestIndex(list)
+        launchTask(list[request], replaces = list.drop(request + 1).map { it.id })
+        return true
+    }
+
+    /** Index of the last user request when everything after it is a plain answer without tools, or -1. */
+    internal fun regenerableRequestIndex(list: List<ChatMessage>): Int {
+        val request = list.indexOfLast { isRealUserMessage(it) }
+        if (request < 0 || request == list.lastIndex) return -1
+        val usedTools = list.drop(request + 1).any {
+            it.role == MessageRole.TOOL || it.toolResult != null || it.toolCall != null || it.toolCalls.isNotEmpty()
+        }
+        return if (usedTools) -1 else request
+    }
+
+    /** Runs [userMessage] in the open chat. [replaces] are messages of an earlier answer that go away. */
+    private fun launchTask(userMessage: ChatMessage, replaces: List<String> = emptyList()) {
+        val userPrompt = userMessage.text
         val targetSession = _currentSession.value
         val executionSessionId = targetSession?.id ?: UUID.randomUUID().toString()
 
-        _messages.update { it + userMessage }
+        val gone = replaces.toSet() + userMessage.id
+        _messages.update { list -> list.filterNot { it.id in gone } + userMessage }
         _isBusy.value = true
         _plan.value = emptyList()
         _currentStep.value = 0
@@ -605,6 +658,10 @@ class AutonomousAgentEngine(
                     val generatedTitle = chatRepository?.generateConciseTitle(userPrompt) ?: "Chat"
                     _currentSession.value = targetSession.copy(title = generatedTitle)
                     chatRepository?.updateSessionTitle(executionSessionId, generatedTitle)
+                }
+                if (replaces.isNotEmpty()) {
+                    awaitPendingWrites()
+                    chatRepository?.deleteMessages(replaces)
                 }
                 chatRepository?.saveMessage(executionSessionId, userMessage)
                 checkpoint { it.started(state.runId, executionSessionId, state.runTitle) }
@@ -641,7 +698,8 @@ class AutonomousAgentEngine(
                     try {
                         val sessionId = _currentSession.value?.id ?: executionSessionId
                         chatRepository?.getMessagesForSession(sessionId)?.firstOrNull()?.let { dbMessages ->
-                            _messages.value = dbMessages
+                            // A task started in the meantime owns the list; the database lags behind it.
+                            if (!_isBusy.value) _messages.value = dbMessages
                         }
                     } catch (e: Exception) {
                         Log.w(TAG, "Failed to re-sync messages from Room DB: ${e.message}")
@@ -652,7 +710,6 @@ class AutonomousAgentEngine(
         activeJob = job
         // A job cancelled before its body started never reaches the finally block above.
         job.invokeOnCompletion { RunRegistry.unregister(state.runId) }
-        return true
     }
 
     /**

@@ -84,6 +84,20 @@ class RoomDaoTest {
     }
 
     @Test
+    fun pinnedChatsStayOnTopAndARenameKeepsTheOrder() = runBlocking {
+        sessionDao.insertSession(ChatSession(id = "old", title = "Old", updatedAt = 1))
+        sessionDao.insertSession(ChatSession(id = "mid", title = "Mid", updatedAt = 2))
+        sessionDao.insertSession(ChatSession(id = "new", title = "New", updatedAt = 3))
+        repository.renameSession("old", "Renamed")
+        assertEquals(listOf("new", "mid", "old"), sessionDao.getAllSessions().first().map { it.id })
+        assertEquals("Renamed", sessionDao.getSessionById("old")?.title)
+        repository.setPinned("old", true)
+        assertEquals(listOf("old", "new", "mid"), sessionDao.getAllSessions().first().map { it.id })
+        repository.setPinned("old", false)
+        assertEquals(listOf("new", "mid", "old"), sessionDao.getAllSessions().first().map { it.id })
+    }
+
+    @Test
     fun testChatMessageInsertAndFulltextSearch() = runBlocking {
         val session = ChatSession(id = "sess-search", title = "Search Session")
         sessionDao.insertSession(session)

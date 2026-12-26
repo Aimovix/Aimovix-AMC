@@ -65,6 +65,19 @@ class ChatRepository(
         database.chatSessionDao().updateTitle(sessionId, title, System.currentTimeMillis())
     }
 
+    suspend fun renameSession(sessionId: String, title: String) = withContext(Dispatchers.IO) {
+        database.chatSessionDao().renameSession(sessionId, title)
+    }
+
+    suspend fun setPinned(sessionId: String, pinned: Boolean) = withContext(Dispatchers.IO) {
+        database.chatSessionDao().setPinned(sessionId, pinned)
+    }
+
+    suspend fun deleteMessages(messageIds: List<String>) = withContext(Dispatchers.IO) {
+        // SQLite limits the number of variables per statement.
+        messageIds.chunked(500).forEach { database.chatMessageDao().deleteMessagesByIds(it) }
+    }
+
     suspend fun deleteSession(sessionId: String) = withContext(Dispatchers.IO) {
         database.chatSessionDao().deleteSessionById(sessionId)
     }
@@ -98,7 +111,8 @@ class ChatRepository(
         val sessionTitle: String,
         val role: MessageRole,
         val text: String,
-        val timestamp: Long
+        val timestamp: Long,
+        val messageId: String = ""
     )
 
     /**
@@ -120,7 +134,8 @@ class ChatRepository(
                     sessionTitle = title,
                     role = try { MessageRole.valueOf(row.role) } catch (e: Exception) { MessageRole.USER },
                     text = row.text,
-                    timestamp = row.timestamp
+                    timestamp = row.timestamp,
+                    messageId = row.id
                 )
             }
         }

@@ -13,6 +13,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.*
@@ -33,7 +34,7 @@ import com.agent.mobile.ui.theme.*
 /**
  * Long-press menu for one message. Copying is always offered. For the user's own messages:
  * edit (puts the text back into the input) and send again (the same request as a new one).
- * For replies: read aloud, or stop reading.
+ * For replies: read aloud, or stop reading. For the latest answer without tool use: regenerate it.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -43,7 +44,8 @@ fun MessageActionsSheet(
     onDismiss: () -> Unit,
     onEdit: (() -> Unit)? = null,
     onReadAloud: (() -> Unit)? = null,
-    onStopReading: (() -> Unit)? = null
+    onStopReading: (() -> Unit)? = null,
+    onRegenerate: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val preview = message.text.lineSequence().firstOrNull { it.isNotBlank() }?.trim()
@@ -75,6 +77,9 @@ fun MessageActionsSheet(
             }
             if (onResend != null) {
                 SheetAction(label = "Send again", icon = Icons.Default.Replay) { onResend() }
+            }
+            if (onRegenerate != null) {
+                SheetAction(label = "Regenerate answer", icon = Icons.Default.Refresh) { onRegenerate() }
             }
             if (onStopReading != null) {
                 SheetAction(label = "Stop reading", icon = Icons.Default.Stop) { onStopReading() }

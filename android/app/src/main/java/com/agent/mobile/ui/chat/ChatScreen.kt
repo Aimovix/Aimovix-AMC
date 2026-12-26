@@ -195,6 +195,15 @@ fun ChatScreen(
         }
     }
 
+    // Leaving a chat stops its task, so ask first while one is running.
+    var leaveAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+    fun leaveChat(action: () -> Unit) {
+        if (agentEngine.isBusy.value) leaveAction = action else action()
+    }
+    // A search result to scroll to; a new object per request, handled once.
+    var jump by remember { mutableStateOf<MessageJump?>(null) }
+    var handledJump by remember { mutableStateOf<MessageJump?>(null) }
+
     /** Sends the input (keyboard and send button): a task, or an addition to the running one. */
     fun submit() {
         if (inputText.isBlank() && pendingImageBase64 == null) return
@@ -245,9 +254,16 @@ fun ChatScreen(
     // message and opening another chat always scroll.
     val chatKey = shownMessages.firstOrNull()?.id
     var scrolledChat by rememberSaveable { mutableStateOf<String?>(null) }
-    LaunchedEffect(chatKey, shownMessages.size) {
+    LaunchedEffect(chatKey, shownMessages.size, jump) {
         val last = shownMessages.lastIndex
         if (last < 0) return@LaunchedEffect
+        val target = jump?.takeIf { it !== handledJump }?.let { j -> shownMessages.indexOfFirst { it.id == j.messageId } } ?: -1
+        if (target >= 0) {
+            handledJump = jump
+            scrolledChat = chatKey
+            listState.scrollToItem(target)
+            return@LaunchedEffect
+        }
         if (scrolledChat != chatKey) {
             scrolledChat = chatKey
             listState.scrollToItem(last)
@@ -263,7 +279,12 @@ fun ChatScreen(
             SessionDrawerContent(
                 agentEngine = agentEngine,
                 chatRepository = agentEngine.chatRepository,
-                onCloseDrawer = { coroutineScope.launch { drawerState.close() } }
+                onCloseDrawer = { coroutineScope.launch { drawerState.close() } },
+                onLeaveChat = { leaveChat(it) },
+                onOpenMessage = { sessionId, messageId ->
+                    jump = MessageJump(messageId)
+                    agentEngine.switchSession(sessionId)
+                }
             )
         }
     ) {
@@ -428,7 +449,7 @@ fun ChatScreen(
                             }
 
                             // New Chat button
-                            IconButton(onClick = { agentEngine.createNewSession() }) {
+                            IconButton(onClick = { leaveChat { agentEngine.createNewSession() } }) {
                                 Icon(
                                     imageVector = Icons.Default.AddComment,
                                     contentDescription = "New chat",
@@ -804,7 +825,21 @@ fun ChatScreen(
             onDismiss = { actionMessage = null },
             onEdit = if (isUser && !isBusy) edit else null,
             onReadAloud = if (readable) ({ readAloud.speak(message.text); actionMessage = null }) else null,
-            onStopReading = if (readable && reading) ({ readAloud.stop(); actionMessage = null }) else null
+            onStopReading = if (readable && reading) ({ readAloud.stop(); actionMessage = null }) else null,
+            onRegenerate = if (!isBusy && agentEngine.canRegenerate(message.id)) ({
+                agentEngine.regenerateLastAnswer()
+                actionMessage = null
+            }) else null
+        )
+    }
+
+    leaveAction?.let { action ->
+        StopTaskDialog(
+            onStop = {
+                leaveAction = null
+                action()
+            },
+            onDismiss = { leaveAction = null }
         )
     }
 
@@ -859,6 +894,32 @@ fun ChatScreen(
             }
         )
     }
+}
+
+/** Compared by identity, so opening the same result twice scrolls twice. */
+private class MessageJump(val messageId: String)
+
+/** Asks before opening another chat ends the task that is running in this one. */
+@Composable
+internal fun StopTaskDialog(onStop: () -> Unit, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = DarkCard,
+        title = { Text("Stop the running task?", style = MaterialTheme.typography.titleMedium, color = TextWhite) },
+        text = {
+            Text(
+                "The agent is still working in this chat. Leaving the chat stops it.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = TextSecondary
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = onStop) { Text("Stop and leave", style = MaterialTheme.typography.labelLarge, color = RedText) }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Keep working", style = MaterialTheme.typography.labelLarge, color = AccentPrimary) }
+        }
+    )
 }
 
 private const val MAX_SAVED_DRAFT_CHARS = 20_000
