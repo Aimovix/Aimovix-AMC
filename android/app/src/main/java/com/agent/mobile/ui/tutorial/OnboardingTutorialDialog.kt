@@ -128,8 +128,8 @@ fun OnboardingTutorialOverlay(
                     ) {
                         when (step) {
                             0 -> StepOverview()
-                            1 -> StepTermuxSetup(context)
-                            2 -> StepAiProviders()
+                            1 -> StepAiProviders()
+                            2 -> StepTermuxSetup(context)
                             3 -> StepSecurityAndSafety()
                             4 -> StepControlsAndStart(
                                 onNavigateToSetup = {
@@ -483,10 +483,10 @@ private fun StepTermuxSetup(context: Context) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     BadgeNumber(number = "3")
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("Pair with Auth Token", fontWeight = FontWeight.Bold, color = TextWhite, fontSize = 13.5.sp)
+                    Text("Pair AMC with Termux", fontWeight = FontWeight.Bold, color = TextWhite, fontSize = 13.5.sp)
                 }
                 Text(
-                    text = "Type 'amc token' in Termux to display your secret token, then paste it in AMC's Setup tab to connect.",
+                    text = "Open the Setup tab in AMC and tap Start & pair. AMC fetches the token from Termux itself.",
                     color = TextSecondary,
                     fontSize = 12.5.sp,
                     lineHeight = 17.sp
@@ -683,7 +683,7 @@ private fun StepControlsAndStart(
                 HorizontalDivider(color = BorderSubtle, thickness = 0.5.dp)
                 TabGuideRow(icon = Icons.Default.Terminal, name = "Terminal", summary = "View raw shell commands and live stdout/stderr streams.")
                 HorizontalDivider(color = BorderSubtle, thickness = 0.5.dp)
-                TabGuideRow(icon = Icons.Default.Build, name = "Setup", summary = "Check Termux bridge status, pair auth tokens, and manage battery settings.")
+                TabGuideRow(icon = Icons.Default.Build, name = "Setup", summary = "Add your AI key, connect Termux, and allow background work.")
                 HorizontalDivider(color = BorderSubtle, thickness = 0.5.dp)
                 TabGuideRow(icon = Icons.Default.Settings, name = "Settings", summary = "Configure AI models, API keys, fallback providers, and guardrails.")
             }
@@ -712,7 +712,7 @@ private fun StepControlsAndStart(
         ) {
             Icon(Icons.Default.Build, contentDescription = null, modifier = Modifier.size(18.dp))
             Spacer(modifier = Modifier.width(8.dp))
-            Text("Go to Setup (Pair Termux)", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+            Text("Go to Setup (AI key first)", fontWeight = FontWeight.Bold, fontSize = 14.sp)
         }
 
         OutlinedButton(

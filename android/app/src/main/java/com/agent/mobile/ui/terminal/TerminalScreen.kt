@@ -6,18 +6,24 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardReturn
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.platform.LocalContext
@@ -31,6 +37,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 class TerminalViewModel : ViewModel() {
@@ -42,24 +49,53 @@ class TerminalViewModel : ViewModel() {
 
     private var activeJob: Job? = null
 
+    private companion object {
+        const val MAX_REMEMBERED_COMMANDS = 100
+    }
+
     fun appendOutput(chunk: String) {
-        _terminalHistory.value = (_terminalHistory.value + chunk).takeLast(100_000)
+        _terminalHistory.update { (it + chunk).takeLast(100_000) }
+    }
+
+    /** Commands typed in this session, newest last; [recallIndex] points at the one shown in the input. */
+    private val commands = ArrayDeque<String>()
+    private var recallIndex = 0
+
+    /** The previous command (like the arrow-up key in a shell), or null when there is none. */
+    fun previousCommand(): String? {
+        if (commands.isEmpty()) return null
+        recallIndex = (recallIndex - 1).coerceAtLeast(0)
+        return commands[recallIndex]
+    }
+
+    /** The next newer command, or an empty line after the newest one. */
+    fun nextCommand(): String {
+        recallIndex = (recallIndex + 1).coerceAtMost(commands.size)
+        return commands.getOrNull(recallIndex).orEmpty()
+    }
+
+    private fun rememberCommand(command: String) {
+        if (commands.lastOrNull() != command) commands.addLast(command)
+        while (commands.size > MAX_REMEMBERED_COMMANDS) commands.removeFirst()
+        recallIndex = commands.size
     }
 
     fun clear() {
         _terminalHistory.value = "$ "
     }
 
-    fun interrupt(bridgeClient: TermuxBridgeClient) {
-        bridgeClient.interruptCurrent()
-        appendOutput("^C\n$ ")
+    /**
+     * Stops the command started here. Cancelling it interrupts exactly this command in Termux; a
+     * command of the agent, which shares the connection, keeps running.
+     */
+    fun interrupt() {
         activeJob?.cancel()
-        _isRunning.value = false
     }
 
     fun runCommand(cmd: String, bridgeClient: TermuxBridgeClient) {
         if (cmd.isBlank() || _isRunning.value) return
         val toExec = cmd.trim()
+        rememberCommand(toExec)
         appendOutput("$toExec\n")
         _isRunning.value = true
         activeJob = viewModelScope.launch {
@@ -92,7 +128,14 @@ fun TerminalScreen(
     val context = LocalContext.current
     val terminalHistory by viewModel.terminalHistory.collectAsState()
     val isRunning by viewModel.isRunning.collectAsState()
-    var inputCmd by remember { mutableStateOf("") }
+    var inputCmd by rememberSaveable { mutableStateOf("") }
+    val run = {
+        if (inputCmd.isNotBlank() && !isRunning) {
+            val toExec = inputCmd.trim()
+            inputCmd = ""
+            viewModel.runCommand(toExec, bridgeClient)
+        }
+    }
 
     val scrollState = rememberScrollState()
 
@@ -155,16 +198,18 @@ fun TerminalScreen(
                     .background(TerminalBg)
                     .padding(10.dp)
             ) {
-                Text(
-                    text = terminalHistory,
-                    color = TerminalGreen,
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 11.5.sp,
-                    lineHeight = 15.5.sp,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .verticalScroll(scrollState)
-                )
+                SelectionContainer(modifier = Modifier.fillMaxSize()) {
+                    Text(
+                        text = terminalHistory,
+                        color = TerminalGreen,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.5.sp,
+                        lineHeight = 15.5.sp,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(scrollState)
+                    )
+                }
             }
 
             // Quick Keys Toolbar for mobile terminal users
@@ -176,11 +221,14 @@ fun TerminalScreen(
                     .padding(horizontal = 8.dp, vertical = 5.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                listOf("TAB", "ESC", "CTRL-C", "|", "/", "-", "_", "~", "$", "clear").forEach { key ->
+                listOf("▲", "▼", "TAB", "ESC", "CTRL-C", "|", "/", "-", "_", "~", "$", "clear").forEach { key ->
                     Surface(
                         onClick = {
                             when (key) {
-                                "CTRL-C" -> viewModel.interrupt(bridgeClient)
+                                "▲" -> viewModel.previousCommand()?.let { inputCmd = it }
+                                "▼" -> inputCmd = viewModel.nextCommand()
+                                "ESC" -> inputCmd = ""
+                                "CTRL-C" -> viewModel.interrupt()
                                 "clear" -> viewModel.clear()
                                 "TAB" -> inputCmd += "  "
                                 else -> inputCmd += key
@@ -233,6 +281,12 @@ fun TerminalScreen(
                         textStyle = androidx.compose.ui.text.TextStyle(fontFamily = FontFamily.Monospace, fontSize = 12.5.sp, color = TextWhite),
                         modifier = Modifier.weight(1f),
                         singleLine = true,
+                        keyboardOptions = KeyboardOptions(
+                            capitalization = KeyboardCapitalization.None,
+                            autoCorrectEnabled = false,
+                            imeAction = ImeAction.Send
+                        ),
+                        keyboardActions = KeyboardActions(onSend = { run() }),
                         colors = TextFieldDefaults.colors(
                             focusedContainerColor = Color.Transparent,
                             unfocusedContainerColor = Color.Transparent,
@@ -251,13 +305,7 @@ fun TerminalScreen(
                         )
                     } else {
                         IconButton(
-                            onClick = {
-                                if (inputCmd.isNotBlank()) {
-                                    val toExec = inputCmd.trim()
-                                    inputCmd = ""
-                                    viewModel.runCommand(toExec, bridgeClient)
-                                }
-                            },
+                            onClick = run,
                             enabled = inputCmd.isNotBlank()
                         ) {
                             Icon(

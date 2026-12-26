@@ -173,7 +173,14 @@ class AgentTaskWorker(
                 System.currentTimeMillis() - it.updatedAt < RESTART_WINDOW_MS
         }
         if (interrupted != null) {
-            if (interrupted.chain + 1 >= ResumeRequest.MAX_CHAIN) return null
+            if (interrupted.chain + 1 >= ResumeRequest.MAX_CHAIN) {
+                runs.setRunStatus(runKey, AgentRunEntity.STATUS_FAILED, System.currentTimeMillis())
+                runtime.platform.notifyUser(
+                    "⚠️ ${interrupted.title}",
+                    "The task was interrupted too often (the app was closed or the phone restarted) and was ended. Start it again if you still need it."
+                )
+                return null
+            }
             return Plan(
                 title = interrupted.title,
                 originKind = interrupted.kind,

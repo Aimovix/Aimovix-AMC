@@ -27,6 +27,9 @@ interface ChatMessageDao {
     @Query("DELETE FROM chat_messages WHERE id = :messageId")
     suspend fun deleteMessageById(messageId: String)
 
+    @Query("DELETE FROM chat_messages WHERE id IN (:messageIds)")
+    suspend fun deleteMessagesByIds(messageIds: List<String>)
+
     @Query("SELECT * FROM chat_messages WHERE text LIKE '%' || :query || '%' OR streamingTerminalOutput LIKE '%' || :query || '%' ORDER BY timestamp DESC")
     suspend fun searchMessages(query: String): List<ChatMessageEntity>
 

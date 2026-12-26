@@ -64,3 +64,30 @@ fun ConnectionBanner(
         }
     }
 }
+
+/** Shown while no AI model can answer because the key is missing. It comes before the Termux banner. */
+@Composable
+fun MissingKeyBanner(providerName: String, onSetUp: () -> Unit, modifier: Modifier = Modifier) {
+    Surface(
+        modifier = modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+        shape = MaterialTheme.shapes.medium,
+        color = DarkCard
+    ) {
+        Row(
+            modifier = Modifier.padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(YellowWarning))
+            Spacer(modifier = Modifier.width(10.dp))
+            Text(
+                text = "No API key for $providerName yet. The agent needs one to answer.",
+                style = MaterialTheme.typography.bodySmall,
+                color = TextSecondary,
+                modifier = Modifier.weight(1f)
+            )
+            TextButton(onClick = onSetUp) {
+                Text("Set up", style = MaterialTheme.typography.labelLarge, color = AccentPrimary)
+            }
+        }
+    }
+}

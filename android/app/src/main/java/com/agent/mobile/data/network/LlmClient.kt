@@ -58,6 +58,10 @@ class LlmClient(
             type in setOf("rate_limit_error", "overloaded_error", "api_error", "server_error", "service_unavailable", "timeout_error") ||
                 Regex("overloaded|temporarily unavailable|try again|server error|internal error|timed? ?out|capacity", RegexOption.IGNORE_CASE)
                     .containsMatchIn(message)
+
+        /** HTTP statuses worth another try: request timeout, rate limit, server errors. */
+        internal fun isRetryableStatus(code: Int): Boolean = code == 408 || code == 429 || code >= 500
+
         const val CLOUD_IDLE_TIMEOUT_S = 60L
         const val CLOUD_STEP_TIMEOUT_S = 6 * 60L
         /** On-device models: prompt prefill of a long context can take minutes before the first token. */
@@ -256,7 +260,8 @@ class LlmClient(
                 }
 
                 override fun onResponse(call: Call, response: Response) {
-                    continuation.resume(response)
+                    // Cancelled while the answer was on its way: nobody else closes the body.
+                    if (continuation.isActive) continuation.resume(response) else response.close()
                 }
             })
         }
@@ -270,6 +275,9 @@ class LlmClient(
             throw t
         }
     }
+
+    /** The text of [key]; empty when it is missing or JSON null (Android's optString returns "null" for it). */
+    private fun JSONObject.textOrEmpty(key: String): String = if (isNull(key)) "" else optString(key, "")
 
     private class ToolCallAccumulator(
         var id: String = "",
@@ -391,7 +399,7 @@ class LlmClient(
         executeCancellableCall(reqBuilder.build(), if (config.provider == ProviderType.LOCAL) localClient else client) { response ->
             if (!response.isSuccessful) {
                 val errBody = response.body?.string() ?: ""
-                val isRetryable = response.code == 429 || response.code >= 500
+                val isRetryable = isRetryableStatus(response.code)
                 emit(LlmStreamEvent.Error("OpenAI API error (${response.code}): $errBody", response.code, isRetryable, retryAfterMillis(response)))
                 return@executeCancellableCall
             }
@@ -460,13 +468,13 @@ class LlmClient(
                                 val idx = tc.optInt("index", i)
                                 val acc = toolCallsMap.getOrPut(idx) { ToolCallAccumulator() }
                                 // Some OpenAI-compatible servers repeat id/name in every chunk; keep the first.
-                                val chunkId = tc.optString("id", "")
+                                val chunkId = tc.textOrEmpty("id")
                                 if (chunkId.isNotEmpty() && acc.id.isEmpty()) acc.id = chunkId
                                 val fn = tc.optJSONObject("function")
                                 if (fn != null) {
-                                    val chunkName = fn.optString("name", "")
+                                    val chunkName = fn.textOrEmpty("name")
                                     if (chunkName.isNotEmpty() && acc.name.isEmpty()) acc.name = chunkName
-                                    if (fn.has("arguments")) acc.arguments.append(fn.getString("arguments"))
+                                    acc.arguments.append(fn.textOrEmpty("arguments"))
                                 }
                             }
                         }
@@ -478,7 +486,8 @@ class LlmClient(
                 }
             }
 
-            if (!streamDone) {
+            // Some OpenAI-compatible servers end without [DONE]; a finish_reason means the reply is complete too.
+            if (!streamDone && finishReason.isEmpty()) {
                 emit(LlmStreamEvent.Error("OpenAI stream closed prematurely without [DONE] termination", 0, true))
                 return@executeCancellableCall
             }
@@ -519,11 +528,6 @@ class LlmClient(
                         estimatedCostUsd = cost
                     )
                 )
-                return@executeCancellableCall
-            }
-
-            if (!streamDone && fullText.isEmpty() && toolCallsMap.isEmpty()) {
-                emit(LlmStreamEvent.Error("OpenAI stream ended prematurely without [DONE]", 0, true))
                 return@executeCancellableCall
             }
 
@@ -652,7 +656,7 @@ class LlmClient(
         executeCancellableCall(req) { response ->
             if (!response.isSuccessful) {
                 val errBody = response.body?.string() ?: ""
-                val isRetryable = response.code == 429 || response.code >= 500
+                val isRetryable = isRetryableStatus(response.code)
                 val displayError = when {
                     response.code == 401 && errBody.contains("ACCESS_TOKEN_TYPE_UNSUPPORTED") ->
                         "Invalid Google credential type. Please use a Gemini API key from Google AI Studio (starts with 'AIzaSy...'), not a Google Cloud OAuth client or access token. Get a free key at aistudio.google.com/apikey."
@@ -725,7 +729,8 @@ class LlmClient(
                         if (parts != null) {
                             for (i in 0 until parts.length()) {
                                 val p = parts.getJSONObject(i)
-                                if (p.has("text")) {
+                                // Thought summaries are not part of the answer.
+                                if (p.has("text") && !p.optBoolean("thought", false)) {
                                     val chunk = p.getString("text")
                                     accumulatedText.append(chunk)
                                     emit(LlmStreamEvent.Token(chunk))
@@ -838,7 +843,8 @@ class LlmClient(
             when (m.role) {
                 MessageRole.USER -> {
                     val contentArr = JSONArray()
-                    if (m.text.isNotEmpty()) {
+                    // The API rejects text blocks that are empty or only whitespace.
+                    if (m.text.isNotBlank()) {
                         contentArr.put(JSONObject().apply {
                             put("type", "text")
                             put("text", m.text)
@@ -854,6 +860,9 @@ class LlmClient(
                             })
                         })
                     }
+                    if (contentArr.length() == 0) {
+                        contentArr.put(JSONObject().put("type", "text").put("text", "..."))
+                    }
                     if (msgs.length() > 0 && msgs.getJSONObject(msgs.length() - 1).getString("role") == "user") {
                         val prevContent = msgs.getJSONObject(msgs.length() - 1).getJSONArray("content")
                         for (idx in 0 until contentArr.length()) {
@@ -868,7 +877,8 @@ class LlmClient(
                 }
                 MessageRole.ASSISTANT -> {
                     val contentArr = JSONArray()
-                    if (m.text.isNotEmpty()) {
+                    // The API rejects text blocks that are empty or only whitespace.
+                    if (m.text.isNotBlank()) {
                         contentArr.put(JSONObject().apply {
                             put("type", "text")
                             put("text", m.text)
@@ -943,7 +953,7 @@ class LlmClient(
         executeCancellableCall(req) { response ->
             if (!response.isSuccessful) {
                 val errBody = response.body?.string() ?: ""
-                val isRetryable = response.code == 429 || response.code >= 500
+                val isRetryable = isRetryableStatus(response.code)
                 emit(LlmStreamEvent.Error("Claude API error (${response.code}): $errBody", response.code, isRetryable, retryAfterMillis(response)))
                 return@executeCancellableCall
             }
@@ -954,6 +964,8 @@ class LlmClient(
             val accumulatedText = StringBuilder()
             var promptTokens = 0
             var completionTokens = 0
+            var cacheWriteTokens = 0
+            var cacheReadTokens = 0
             val toolCallsMap = mutableMapOf<Int, ToolCallAccumulator>()
             var currentBlockIndex = -1
             var streamDone = false
@@ -980,7 +992,12 @@ class LlmClient(
                         "message_start" -> {
                             val msgObj = json.optJSONObject("message")
                             val usage = msgObj?.optJSONObject("usage")
-                            promptTokens = usage?.optInt("input_tokens", promptTokens) ?: promptTokens
+                            if (usage != null) {
+                                // input_tokens is only the part of the prompt that did not go through the cache.
+                                cacheWriteTokens = usage.optInt("cache_creation_input_tokens", 0)
+                                cacheReadTokens = usage.optInt("cache_read_input_tokens", 0)
+                                promptTokens = usage.optInt("input_tokens", 0) + cacheWriteTokens + cacheReadTokens
+                            }
                         }
                         "content_block_start" -> {
                             val idx = json.optInt("index", currentBlockIndex + 1)
@@ -1030,6 +1047,10 @@ class LlmClient(
                 emit(LlmStreamEvent.Error("Claude stream closed prematurely without message_stop", 0, true))
                 return@executeCancellableCall
             }
+            if (stopReason == "model_context_window_exceeded") {
+                emit(LlmStreamEvent.Error("The conversation no longer fits into the model's context window. Start a new chat or use a model with a larger context.", 0, false))
+                return@executeCancellableCall
+            }
             if (stopReason == "refusal") {
                 emit(LlmStreamEvent.Error("Claude declined this request (refusal). Rephrase the task or use another model.", 0, false))
                 return@executeCancellableCall
@@ -1040,7 +1061,7 @@ class LlmClient(
                 promptTokens = estimateTokens(systemPrompt) + messages.sumOf { estimateTokens(it.text) + if (it.imageBase64 != null) 1000 else 0 }
             }
             if (completionTokens == 0) completionTokens = estimateTokens(fullText)
-            val cost = calculateEstimatedCost(config.provider, config.modelName, promptTokens, completionTokens)
+            val cost = calculateEstimatedCost(config.provider, config.modelName, promptTokens, completionTokens, cacheWriteTokens, cacheReadTokens)
 
             if (toolCallsMap.isNotEmpty()) {
                 val detectedTools = buildToolCalls(toolCallsMap.toSortedMap().values, truncated = stopReason == "max_tokens")
@@ -1128,7 +1149,10 @@ class LlmClient(
         provider: ProviderType,
         model: String,
         promptTokens: Int,
-        completionTokens: Int
+        completionTokens: Int,
+        /** Parts of [promptTokens] written to and read from Claude's prompt cache (billed at other rates). */
+        cacheWriteTokens: Int = 0,
+        cacheReadTokens: Int = 0
     ): Double {
         val m = model.lowercase()
         val (promptRatePerM, completionRatePerM) = when (provider) {
@@ -1149,8 +1173,9 @@ class LlmClient(
                 else -> Pair(2.50, 10.00)
             }
             ProviderType.CLAUDE -> when {
+                m.contains("fable-5-2") || m.contains("mythos-5-2") -> Pair(8.00, 40.00)
                 m.contains("fable") || m.contains("mythos") -> Pair(10.00, 50.00)
-                m.contains("opus-5-5") -> Pair(4.00, 20.00)
+                m.contains("opus-5-5") || m.contains("opus-5-6") -> Pair(4.00, 20.00)
                 m.contains("opus") -> Pair(5.00, 25.00)
                 m.contains("haiku-5") -> Pair(0.10, 0.50)
                 m.contains("haiku") -> Pair(1.00, 5.00)
@@ -1160,7 +1185,14 @@ class LlmClient(
             ProviderType.OPENROUTER -> Pair(0.50, 1.50)
             ProviderType.GROQ, ProviderType.LOCAL -> Pair(0.0, 0.0)
         }
-        return (promptTokens * promptRatePerM + completionTokens * completionRatePerM) / 1_000_000.0
+        val cacheReadFactor = when {
+            m.contains("fable-5-1") || m.contains("fable-5-2") || m.contains("mythos-5-1") || m.contains("mythos-5-2") -> 0.025
+            m.contains("opus-5-5") || m.contains("opus-5-6") || m.contains("sonnet-5-5") || m.contains("sonnet-5-6") -> 0.05
+            else -> 0.1
+        }
+        val uncached = (promptTokens - cacheWriteTokens - cacheReadTokens).coerceAtLeast(0)
+        val billedPrompt = uncached + cacheWriteTokens * 1.25 + cacheReadTokens * cacheReadFactor
+        return (billedPrompt * promptRatePerM + completionTokens * completionRatePerM) / 1_000_000.0
     }
 
     fun extractToolCallFromText(content: String): LlmResponse.Action? {

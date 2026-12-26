@@ -59,7 +59,7 @@ class WebFetcher(
                 val source = body.source()
                 source.request(maxBytes)
                 val bytes = source.buffer.let { buf -> buf.readByteArray(minOf(buf.size, maxBytes)) }
-                val raw = String(bytes, body.contentType()?.charset() ?: Charsets.UTF_8)
+                val raw = String(bytes, body.contentType()?.charset() ?: declaredCharset(bytes) ?: Charsets.UTF_8)
                 val looksHtml = contentType.contains("html") || raw.trimStart().startsWith("<")
                 val text = if (looksHtml) htmlToText(raw) else raw
                 val from = start.coerceIn(0, text.length)
@@ -95,7 +95,7 @@ class WebFetcher(
         }
 
         private val DROP_BLOCKS = Regex(
-            "<(script|style|noscript|svg|head|template)[^>]*>.*?</\\1>",
+            "<(script|style|noscript|svg|head|template)(?=[\\s/>])[^>]*>.*?</\\1\\s*>",
             setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
         )
         private val COMMENTS = Regex("<!--.*?-->", RegexOption.DOT_MATCHES_ALL)
@@ -108,6 +108,15 @@ class WebFetcher(
         private val SPACES = Regex("[ \\t\\x0B\\f\\r]+")
         private val BLANK_LINES = Regex("\\n\\s*\\n(\\s*\\n)+")
 
+        private val META_CHARSET = Regex("<meta[^>]+charset\\s*=\\s*[\"']?([\\w-]+)", RegexOption.IGNORE_CASE)
+
+        /** The charset an HTML page names in its first bytes (older pages often do not send it as a header). */
+        internal fun declaredCharset(bytes: ByteArray): java.nio.charset.Charset? {
+            val start = String(bytes, 0, minOf(bytes.size, 2_048), Charsets.ISO_8859_1)
+            val name = META_CHARSET.find(start)?.groupValues?.get(1) ?: return null
+            return runCatching { charset(name) }.getOrNull()
+        }
+
         fun htmlToText(html: String): String {
             var s = html
             s = COMMENTS.replace(s, " ")
@@ -118,24 +127,11 @@ class WebFetcher(
             }
             s = BLOCK_TAGS.replace(s, "\n")
             s = TAGS.replace(s, " ")
-            s = decodeEntities(s)
+            s = HtmlEntities.decode(s)
             s = SPACES.replace(s, " ")
             s = s.lines().joinToString("\n") { it.trim() }
             s = BLANK_LINES.replace(s, "\n\n")
             return s.trim()
         }
-
-        private fun decodeEntities(s: String): String = s
-            .replace("&nbsp;", " ")
-            .replace("&lt;", "<")
-            .replace("&gt;", ">")
-            .replace("&quot;", "\"")
-            .replace("&#39;", "'")
-            .replace("&apos;", "'")
-            .replace(Regex("&#(\\d{1,6});")) { m ->
-                m.groupValues[1].toIntOrNull()?.takeIf { Character.isValidCodePoint(it) }
-                    ?.let { String(Character.toChars(it)) } ?: m.value
-            }
-            .replace("&amp;", "&")
     }
 }

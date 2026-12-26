@@ -86,6 +86,7 @@ class DatabaseMigrationTest {
         try {
             // Opening validates every table against the entities (throws on a mismatch).
             assertEquals("Old chat", db.chatSessionDao().getSessionById("s1")?.title)
+            assertEquals("v4: existing chats are not pinned", false, db.chatSessionDao().getSessionById("s1")?.pinned)
             assertEquals("hello", db.chatMessageDao().getMessagesForSessionSync("s1").single().text)
             assertEquals("ls", db.commandAuditDao().getAllAuditsSync().single().command)
 

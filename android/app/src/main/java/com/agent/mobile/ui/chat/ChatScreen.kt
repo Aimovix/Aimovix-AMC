@@ -54,9 +54,14 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.agent.mobile.agent.AutonomousAgentEngine
 import com.agent.mobile.data.model.*
+import com.agent.mobile.data.network.ProviderKeys
 import com.agent.mobile.data.network.TermuxBridgeClient
+import com.agent.mobile.entry.TextAttachment
+import com.agent.mobile.entry.TextAttachments
 import com.agent.mobile.ui.chat.components.AgentProgressPanel
+import com.agent.mobile.ui.chat.components.PromptTemplateDialog
 import com.agent.mobile.ui.chat.components.ConnectionBanner
+import com.agent.mobile.ui.chat.components.MissingKeyBanner
 import com.agent.mobile.ui.chat.components.ArtifactViewerDialog
 import com.agent.mobile.ui.chat.components.MessageBubble
 import com.agent.mobile.entry.ChatDraft
@@ -89,10 +94,16 @@ fun ChatScreen(
     newTaskRequest: Long = 0L
 ) {
     val messages by agentEngine.messages.collectAsState()
+    // Tool results are shown inside the message that made the call. As list entries of their own they
+    // would only leave gaps.
+    val shownMessages = remember(messages) { messages.filter { it.role != MessageRole.TOOL } }
+    val toolResults = remember(messages) { messages.mapNotNull { it.toolResult?.takeIf { r -> r.toolCallId.isNotEmpty() } }.associateBy { it.toolCallId } }
+    val activeMessageId = remember(messages) { messages.lastOrNull { it.role == MessageRole.ASSISTANT }?.id }
     val isBusy by agentEngine.isBusy.collectAsState()
     val securityPreset by agentEngine.securityPreset.collectAsState()
     var presetMenuExpanded by remember { mutableStateOf(false) }
     val modelConfig by agentEngine.modelConfig.collectAsState()
+    val keyMissing = ProviderKeys.isMissing(modelConfig.provider, modelConfig.apiKey)
     val connectionStatus by bridgeClient.connectionStatus.collectAsState()
     val currentSession by agentEngine.currentSession.collectAsState()
     val artifacts by agentEngine.artifacts.collectAsState()
@@ -103,7 +114,11 @@ fun ChatScreen(
     val maxSteps by agentEngine.maxSteps.collectAsState()
     val queuedInputs by agentEngine.queuedInputs.collectAsState()
 
-    var inputText by remember { mutableStateOf("") }
+    // Kept while the user looks at another tab and across rotation (very long drafts only in memory).
+    var inputText by rememberSaveable(
+        stateSaver = androidx.compose.runtime.saveable.Saver<String, String>(save = { it.take(MAX_SAVED_DRAFT_CHARS) }, restore = { it })
+    ) { mutableStateOf("") }
+    var textBeforeVoice by remember { mutableStateOf("") }
     var showModelPickerDialog by remember { mutableStateOf(false) }
     var actionMessage by remember { mutableStateOf<ChatMessage?>(null) }
     var showRunsInbox by remember { mutableStateOf(false) }
@@ -118,6 +133,12 @@ fun ChatScreen(
     var pendingImageBase64 by remember { mutableStateOf<String?>(null) }
     var pendingImageMimeType by remember { mutableStateOf<String?>("image/jpeg") }
     var showAttachMenu by remember { mutableStateOf(false) }
+    var pendingFile by remember { mutableStateOf<TextAttachment?>(null) }
+
+    // The user's own prompts for the quick action bar.
+    val prefs = agentEngine.preferenceManager
+    var templates by remember { mutableStateOf(prefs?.loadPromptTemplates().orEmpty()) }
+    var editedTemplate by remember { mutableStateOf<PromptTemplate?>(null) }
 
     val listState = rememberLazyListState()
     val focusManager = LocalFocusManager.current
@@ -130,6 +151,18 @@ fun ChatScreen(
     val reading by readAloud.speaking.collectAsState()
     DisposableEffect(readAloud) { onDispose { readAloud.shutdown() } }
 
+    suspend fun attachFile(uri: Uri) {
+        when (val outcome = TextAttachments.read(context, uri)) {
+            is TextAttachments.Outcome.Read -> {
+                pendingFile = outcome.file
+                if (outcome.file.truncated) {
+                    android.widget.Toast.makeText(context, "Long file: only the first ${TextAttachments.MAX_CHARS} characters are attached.", android.widget.Toast.LENGTH_LONG).show()
+                }
+            }
+            is TextAttachments.Outcome.Failed -> android.widget.Toast.makeText(context, outcome.message, android.widget.Toast.LENGTH_LONG).show()
+        }
+    }
+
     // A share from another app fills the input; the user decides what to ask and sends it.
     LaunchedEffect(draft) {
         val d = draft ?: return@LaunchedEffect
@@ -141,6 +174,7 @@ fun ChatScreen(
                 pendingImageBitmap = res.third
             }
         }
+        d.fileUri?.let { attachFile(it) }
         onDraftConsumed()
         runCatching { inputFocus.requestFocus() }
     }
@@ -154,7 +188,11 @@ fun ChatScreen(
         }
     }
 
-    // Activity result launchers for camera and gallery
+    // Activity result launchers for files, camera and gallery
+    val fileLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        if (uri != null) coroutineScope.launch { attachFile(uri) }
+    }
+
     val galleryLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
         if (uri != null) {
             coroutineScope.launch {
@@ -183,11 +221,90 @@ fun ChatScreen(
         }
     }
 
-    // Auto-scroll to bottom on new message
-    LaunchedEffect(messages.size) {
-        if (messages.isNotEmpty()) {
-            listState.animateScrollToItem(messages.size - 1)
+    // Leaving a chat stops its task, so ask first while one is running.
+    var leaveAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+    fun leaveChat(action: () -> Unit) {
+        if (agentEngine.isBusy.value) leaveAction = action else action()
+    }
+    // A search result to scroll to; a new object per request, handled once.
+    var jump by remember { mutableStateOf<MessageJump?>(null) }
+    var handledJump by remember { mutableStateOf<MessageJump?>(null) }
+
+    /** Sends the input (keyboard and send button): a task, or an addition to the running one. */
+    fun submit() {
+        val file = pendingFile
+        if (inputText.isBlank() && pendingImageBase64 == null && file == null) return
+        val prompt = inputText.trim().ifEmpty {
+            when {
+                file == null -> "Analyze the attached image."
+                pendingImageBase64 == null -> "Read the attached file and summarize it."
+                else -> "Look at the attached image and file."
+            }
         }
+        val imgB64 = pendingImageBase64
+        val mime = pendingImageMimeType
+
+        if (prompt.startsWith("/boost", ignoreCase = true) || prompt.startsWith("amc boost", ignoreCase = true)) {
+            inputText = ""
+            pendingImageBitmap = null
+            pendingImageBase64 = null
+            focusManager.clearFocus()
+            coroutineScope.launch {
+                bridgeClient.forceReconnect()
+                val connected = bridgeClient.awaitConnected(3000)
+                val isIgnoringBattery = TermuxBridgeClient.isIgnoringBatteryOptimizations(context, "com.termux")
+                if (connected) {
+                    bridgeClient.triggerBoost()
+                    android.widget.Toast.makeText(context, "Termux background boost requested.", android.widget.Toast.LENGTH_SHORT).show()
+                } else {
+                    android.widget.Toast.makeText(context, "Connecting to Termux... Leave Termux running in the background.", android.widget.Toast.LENGTH_LONG).show()
+                    if (!isIgnoringBattery) {
+                        try {
+                            context.startActivity(TermuxBridgeClient.getTermuxBatterySettingsIntent())
+                        } catch (e: Exception) {
+                            // ignore
+                        }
+                    }
+                }
+            }
+        } else if (keyMissing) {
+            // The text stays in the input; it is still there when the user comes back from Setup.
+            android.widget.Toast.makeText(context, "Add an API key first.", android.widget.Toast.LENGTH_SHORT).show()
+            focusManager.clearFocus()
+            onNavigateSetup()
+        } else {
+            val accepted = agentEngine.startTask(TextAttachments.compose(prompt, file), imgB64, mime)
+            if (accepted) {
+                inputText = ""
+                pendingFile = null
+                pendingImageBitmap = null
+                pendingImageBase64 = null
+                focusManager.clearFocus()
+            }
+        }
+    }
+
+    // Auto-scroll to the newest message, unless the user scrolled up to read something. Their own
+    // message and opening another chat always scroll.
+    val chatKey = shownMessages.firstOrNull()?.id
+    var scrolledChat by rememberSaveable { mutableStateOf<String?>(null) }
+    LaunchedEffect(chatKey, shownMessages.size, jump) {
+        val last = shownMessages.lastIndex
+        if (last < 0) return@LaunchedEffect
+        val target = jump?.takeIf { it !== handledJump }?.let { j -> shownMessages.indexOfFirst { it.id == j.messageId } } ?: -1
+        if (target >= 0) {
+            handledJump = jump
+            scrolledChat = chatKey
+            listState.scrollToItem(target)
+            return@LaunchedEffect
+        }
+        if (scrolledChat != chatKey) {
+            scrolledChat = chatKey
+            listState.scrollToItem(last)
+            return@LaunchedEffect
+        }
+        val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: last
+        if (lastVisible >= last - 3 || shownMessages[last].role == MessageRole.USER) listState.animateScrollToItem(last)
     }
 
     ModalNavigationDrawer(
@@ -196,7 +313,12 @@ fun ChatScreen(
             SessionDrawerContent(
                 agentEngine = agentEngine,
                 chatRepository = agentEngine.chatRepository,
-                onCloseDrawer = { coroutineScope.launch { drawerState.close() } }
+                onCloseDrawer = { coroutineScope.launch { drawerState.close() } },
+                onLeaveChat = { leaveChat(it) },
+                onOpenMessage = { sessionId, messageId ->
+                    jump = MessageJump(messageId)
+                    agentEngine.switchSession(sessionId)
+                }
             )
         }
     ) {
@@ -361,7 +483,7 @@ fun ChatScreen(
                             }
 
                             // New Chat button
-                            IconButton(onClick = { agentEngine.createNewSession() }) {
+                            IconButton(onClick = { leaveChat { agentEngine.createNewSession() } }) {
                                 Icon(
                                     imageVector = Icons.Default.AddComment,
                                     contentDescription = "New chat",
@@ -395,8 +517,10 @@ fun ChatScreen(
                     .fillMaxSize()
                     .padding(paddingValues)
             ) {
+                // One banner at a time: without a key nothing works, so that comes first.
+                if (keyMissing) MissingKeyBanner(modelConfig.provider.displayName, onSetUp = onNavigateSetup)
                 // Connection banner: only while Termux is not reachable
-                ConnectionBanner(
+                else ConnectionBanner(
                     status = connectionStatus,
                     onReconnect = { bridgeClient.reconnectIfDisconnected(force = true) },
                     onBoost = {
@@ -504,9 +628,11 @@ fun ChatScreen(
                         }
                     }
 
-                    items(messages, key = { it.id }) { msg ->
+                    items(shownMessages, key = { it.id }) { msg ->
                         MessageBubble(
                             message = msg,
+                            toolResults = toolResults,
+                            active = isBusy && msg.id == activeMessageId,
                             modifier = Modifier
                                 .animateItem()
                                 .pointerInput(msg.id) {
@@ -537,7 +663,10 @@ fun ChatScreen(
                         // Fill the input rather than sending: the user reads and edits it, then sends.
                         inputText = prompt
                         runCatching { inputFocus.requestFocus() }
-                    }
+                    },
+                    templates = templates,
+                    onAddTemplate = { editedTemplate = PromptTemplate("", inputText.trim().take(PromptTemplate.MAX_PROMPT_CHARS)) },
+                    onEditTemplate = { editedTemplate = it }
                 )
 
                 // Modern Floating Input Container with Vision Attachment
@@ -548,6 +677,8 @@ fun ChatScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.fillMaxWidth()) {
+                        pendingFile?.let { file -> PendingFileChip(file, onRemove = { pendingFile = null }) }
+
                         // Pending Image Preview Chip
                         if (pendingImageBitmap != null) {
                             Row(
@@ -597,9 +728,9 @@ fun ChatScreen(
                                     modifier = Modifier.size(36.dp)
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Default.AddPhotoAlternate,
-                                        contentDescription = "Attach image",
-                                        tint = if (pendingImageBitmap != null) AccentPrimary else TextMuted,
+                                        imageVector = Icons.Default.AttachFile,
+                                        contentDescription = "Attach an image or file",
+                                        tint = if (pendingImageBitmap != null || pendingFile != null) AccentPrimary else TextMuted,
                                         modifier = Modifier.size(20.dp)
                                     )
                                 }
@@ -614,7 +745,7 @@ fun ChatScreen(
                                         leadingIcon = { Icon(Icons.Default.PhotoCamera, contentDescription = null, tint = AccentPrimary) },
                                         onClick = {
                                             showAttachMenu = false
-                                            cameraLauncher.launch(null)
+                                            launchPicker(context) { cameraLauncher.launch(null) }
                                         }
                                     )
                                     DropdownMenuItem(
@@ -622,7 +753,15 @@ fun ChatScreen(
                                         leadingIcon = { Icon(Icons.Default.Image, contentDescription = null, tint = AccentPrimary) },
                                         onClick = {
                                             showAttachMenu = false
-                                            galleryLauncher.launch("image/*")
+                                            launchPicker(context) { galleryLauncher.launch("image/*") }
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Attach a text file", color = TextWhite) },
+                                        leadingIcon = { Icon(Icons.Default.Description, contentDescription = null, tint = AccentPrimary) },
+                                        onClick = {
+                                            showAttachMenu = false
+                                            launchPicker(context) { fileLauncher.launch(arrayOf("*/*")) }
                                         }
                                     )
                                 }
@@ -635,6 +774,7 @@ fun ChatScreen(
                                     Text(
                                         when {
                                             pendingImageBitmap != null -> "Ask about the image..."
+                                            pendingFile != null -> "Ask about the file..."
                                             isBusy -> "Add instructions while the agent works..."
                                             else -> "Give the agent a task..."
                                         },
@@ -656,60 +796,21 @@ fun ChatScreen(
                                 ),
                                 maxLines = 4,
                                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                                keyboardActions = KeyboardActions(
-                                    onSend = {
-                                        if (inputText.isNotBlank() || pendingImageBase64 != null) {
-                                            val prompt = inputText.trim().ifEmpty { "Analyze the attached image." }
-                                            val imgB64 = pendingImageBase64
-                                            val mime = pendingImageMimeType
-
-                                            if (prompt.startsWith("/boost", ignoreCase = true) || prompt.startsWith("amc boost", ignoreCase = true)) {
-                                                inputText = ""
-                                                pendingImageBitmap = null
-                                                pendingImageBase64 = null
-                                                focusManager.clearFocus()
-                                                coroutineScope.launch {
-                                                    bridgeClient.forceReconnect()
-                                                    val connected = bridgeClient.awaitConnected(3000)
-                                                    val isIgnoringBattery = TermuxBridgeClient.isIgnoringBatteryOptimizations(context, "com.termux")
-                                                    if (connected) {
-                                                        bridgeClient.triggerBoost()
-                                                        android.widget.Toast.makeText(context, "Termux background boost requested.", android.widget.Toast.LENGTH_SHORT).show()
-                                                    } else {
-                                                        android.widget.Toast.makeText(context, "Connecting to Termux... Leave Termux running in the background.", android.widget.Toast.LENGTH_LONG).show()
-                                                        if (!isIgnoringBattery) {
-                                                            try {
-                                                                context.startActivity(TermuxBridgeClient.getTermuxBatterySettingsIntent())
-                                                            } catch (e: Exception) {
-                                                                // ignore
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                            } else {
-                                                val accepted = agentEngine.startTask(prompt, imgB64, mime)
-                                                if (accepted) {
-                                                    inputText = ""
-                                                    pendingImageBitmap = null
-                                                    pendingImageBase64 = null
-                                                    focusManager.clearFocus()
-                                                }
-                                            }
-                                        }
-                                    }
-                                )
+                                keyboardActions = KeyboardActions(onSend = { submit() })
                             )
 
                             // Speech-to-Text Microphone
                             VoiceInputButton(
                                 modifier = Modifier.size(36.dp),
+                                onStart = { textBeforeVoice = inputText },
                                 onSpeechResult = { spokenText ->
-                                    inputText = spokenText
+                                    // Partial results replace each other, never what was typed before.
+                                    inputText = if (textBeforeVoice.isBlank()) spokenText else textBeforeVoice.trimEnd() + " " + spokenText
                                 }
                             )
 
                             // Send Button
-                            val canSend = inputText.isNotBlank() || pendingImageBase64 != null
+                            val canSend = inputText.isNotBlank() || pendingImageBase64 != null || pendingFile != null
                             val sendColor by animateColorAsState(
                                 targetValue = if (canSend) AccentPrimary else DarkCardElevated,
                                 label = "sendColor"
@@ -722,42 +823,7 @@ fun ChatScreen(
                                 onClick = {
                                     if (canSend) {
                                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        val prompt = inputText.trim().ifEmpty { "Analyze the attached image." }
-                                        val imgB64 = pendingImageBase64
-                                        val mime = pendingImageMimeType
-
-                                        if (prompt.startsWith("/boost", ignoreCase = true) || prompt.startsWith("amc boost", ignoreCase = true)) {
-                                            inputText = ""
-                                            pendingImageBitmap = null
-                                            pendingImageBase64 = null
-                                            focusManager.clearFocus()
-                                            coroutineScope.launch {
-                                                bridgeClient.forceReconnect()
-                                                val connected = bridgeClient.awaitConnected(3000)
-                                                val isIgnoringBattery = TermuxBridgeClient.isIgnoringBatteryOptimizations(context, "com.termux")
-                                                if (connected) {
-                                                    bridgeClient.triggerBoost()
-                                                    android.widget.Toast.makeText(context, "Termux background boost requested.", android.widget.Toast.LENGTH_SHORT).show()
-                                                } else {
-                                                    android.widget.Toast.makeText(context, "Connecting to Termux... Leave Termux running in the background.", android.widget.Toast.LENGTH_LONG).show()
-                                                    if (!isIgnoringBattery) {
-                                                        try {
-                                                            context.startActivity(TermuxBridgeClient.getTermuxBatterySettingsIntent())
-                                                        } catch (e: Exception) {
-                                                            // ignore
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        } else {
-                                            val accepted = agentEngine.startTask(prompt, imgB64, mime)
-                                            if (accepted) {
-                                                inputText = ""
-                                                pendingImageBitmap = null
-                                                pendingImageBase64 = null
-                                                focusManager.clearFocus()
-                                            }
-                                        }
+                                        submit()
                                     }
                                 },
                                 shape = RoundedCornerShape(8.dp),
@@ -787,7 +853,9 @@ fun ChatScreen(
             actionMessage = null
         }
         val edit: () -> Unit = {
-            inputText = message.text
+            val (typed, file) = TextAttachments.split(message.text)
+            inputText = typed
+            pendingFile = file
             pendingImageBase64 = message.imageBase64
             pendingImageMimeType = message.imageMimeType ?: "image/jpeg"
             pendingImageBitmap = message.imageBase64?.let { b64 ->
@@ -807,7 +875,49 @@ fun ChatScreen(
             onDismiss = { actionMessage = null },
             onEdit = if (isUser && !isBusy) edit else null,
             onReadAloud = if (readable) ({ readAloud.speak(message.text); actionMessage = null }) else null,
-            onStopReading = if (readable && reading) ({ readAloud.stop(); actionMessage = null }) else null
+            onStopReading = if (readable && reading) ({ readAloud.stop(); actionMessage = null }) else null,
+            onSaveAsPrompt = if (isUser && prefs != null) ({
+                val typed = TextAttachments.split(message.text).first
+                editedTemplate = PromptTemplate("", typed.take(PromptTemplate.MAX_PROMPT_CHARS))
+                actionMessage = null
+            }) else null,
+            onRegenerate = if (!isBusy && agentEngine.canRegenerate(message.id)) ({
+                agentEngine.regenerateLastAnswer()
+                actionMessage = null
+            }) else null
+        )
+    }
+
+    editedTemplate?.let { edited ->
+        val existing = templates.firstOrNull { it === edited }
+        fun store(list: List<PromptTemplate>) {
+            templates = list
+            prefs?.savePromptTemplates(list)
+            editedTemplate = null
+        }
+        PromptTemplateDialog(
+            initial = edited,
+            takenNames = templates.filter { it !== existing }.map { it.name },
+            onSave = { saved ->
+                when {
+                    existing != null -> store(templates.map { if (it === existing) saved else it })
+                    templates.size >= PromptTemplate.MAX_COUNT ->
+                        android.widget.Toast.makeText(context, "You can save up to ${PromptTemplate.MAX_COUNT} prompts. Delete one first.", android.widget.Toast.LENGTH_LONG).show()
+                    else -> store(listOf(saved) + templates)
+                }
+            },
+            onDelete = existing?.let { { store(templates.filter { it !== existing }) } },
+            onDismiss = { editedTemplate = null }
+        )
+    }
+
+    leaveAction?.let { action ->
+        StopTaskDialog(
+            onStop = {
+                leaveAction = null
+                action()
+            },
+            onDismiss = { leaveAction = null }
         )
     }
 
@@ -852,6 +962,10 @@ fun ChatScreen(
             currentConfig = modelConfig,
             preferenceManager = agentEngine.preferenceManager,
             onDismiss = { showModelPickerDialog = false },
+            onNeedsKey = {
+                showModelPickerDialog = false
+                onNavigateSetup()
+            },
             onModelSelected = { newConfig ->
                 agentEngine.setModelConfig(newConfig)
                 showModelPickerDialog = false
@@ -860,10 +974,85 @@ fun ChatScreen(
     }
 }
 
-private fun bitmapToBase64(bitmap: Bitmap): String {
-    val stream = ByteArrayOutputStream()
-    bitmap.compress(Bitmap.CompressFormat.JPEG, 85, stream)
-    return Base64.encodeToString(stream.toByteArray(), Base64.NO_WRAP)
+/** The text file that will be sent with the next message. */
+@Composable
+internal fun PendingFileChip(file: TextAttachment, onRemove: () -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(Icons.Default.Description, contentDescription = null, tint = AccentPrimary, modifier = Modifier.size(18.dp))
+        Spacer(modifier = Modifier.width(8.dp))
+        Text(
+            text = file.name + if (file.truncated) " (cut off)" else "",
+            style = MaterialTheme.typography.labelLarge,
+            color = TextWhite,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+        IconButton(onClick = onRemove) {
+            Icon(Icons.Default.Close, contentDescription = "Remove file", tint = TextMuted, modifier = Modifier.size(16.dp))
+        }
+    }
+}
+
+/** Compared by identity, so opening the same result twice scrolls twice. */
+private class MessageJump(val messageId: String)
+
+/** Asks before opening another chat ends the task that is running in this one. */
+@Composable
+internal fun StopTaskDialog(onStop: () -> Unit, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = DarkCard,
+        title = { Text("Stop the running task?", style = MaterialTheme.typography.titleMedium, color = TextWhite) },
+        text = {
+            Text(
+                "The agent is still working in this chat. Leaving the chat stops it.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = TextSecondary
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = onStop) { Text("Stop and leave", style = MaterialTheme.typography.labelLarge, color = RedText) }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Keep working", style = MaterialTheme.typography.labelLarge, color = AccentPrimary) }
+        }
+    )
+}
+
+private const val MAX_SAVED_DRAFT_CHARS = 20_000
+
+/** Opens the camera or gallery; a phone without a matching app gets a message instead of a crash. */
+private fun launchPicker(context: Context, launch: () -> Unit) {
+    try {
+        launch()
+    } catch (e: android.content.ActivityNotFoundException) {
+        android.widget.Toast.makeText(context, "No app for this on the device.", android.widget.Toast.LENGTH_SHORT).show()
+    } catch (e: SecurityException) {
+        android.widget.Toast.makeText(context, "The app could not be opened: ${e.message}", android.widget.Toast.LENGTH_SHORT).show()
+    }
+}
+
+/** Turns a photo upright: cameras store portrait shots sideways plus an EXIF note, which JPEG re-encoding drops. */
+private fun uprightBitmap(context: Context, uri: Uri, bitmap: Bitmap): Bitmap {
+    val degrees = try {
+        context.contentResolver.openInputStream(uri)?.use { stream ->
+            when (android.media.ExifInterface(stream).getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION, 1)) {
+                android.media.ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+                android.media.ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+                android.media.ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+                else -> 0f
+            }
+        } ?: 0f
+    } catch (e: java.io.IOException) {
+        0f
+    }
+    if (degrees == 0f) return bitmap
+    val matrix = android.graphics.Matrix().apply { postRotate(degrees) }
+    return Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
 }
 
 private suspend fun processImageUri(context: Context, uri: Uri): Triple<String, String, Bitmap?>? = withContext(Dispatchers.IO) {
@@ -889,7 +1078,7 @@ private suspend fun processImageUri(context: Context, uri: Uri): Triple<String, 
         }
         val bitmap = context.contentResolver.openInputStream(uri)?.use { stream ->
             BitmapFactory.decodeStream(stream, null, decodeOptions)
-        } ?: return@withContext null
+        }?.let { uprightBitmap(context, uri, it) } ?: return@withContext null
 
         val byteStream = ByteArrayOutputStream()
         bitmap.compress(Bitmap.CompressFormat.JPEG, 85, byteStream)
@@ -906,6 +1095,7 @@ private fun QuickModelPickerDialog(
     currentConfig: ModelConfig,
     preferenceManager: PreferenceManager? = null,
     onDismiss: () -> Unit,
+    onNeedsKey: () -> Unit,
     onModelSelected: (ModelConfig) -> Unit
 ) {
     var selectedProvider by remember { mutableStateOf(currentConfig.provider) }
@@ -1013,8 +1203,22 @@ private fun QuickModelPickerDialog(
                     }
                 }
 
+                val savedKey = if (selectedProvider == currentConfig.provider) currentConfig.apiKey
+                    else preferenceManager?.loadProviderProfile(selectedProvider)?.apiKey.orEmpty()
+                val needsKey = ProviderKeys.isMissing(selectedProvider, savedKey)
+                if (needsKey) {
+                    Text(
+                        text = "No API key for ${selectedProvider.displayName} yet.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = YellowWarning
+                    )
+                }
                 Button(
                     onClick = {
+                        if (needsKey) {
+                            onNeedsKey()
+                            return@Button
+                        }
                         val newConfig = if (selectedProvider == currentConfig.provider) {
                             currentConfig.copy(
                                 modelName = selectedModel
@@ -1038,7 +1242,7 @@ private fun QuickModelPickerDialog(
                     shape = RoundedCornerShape(8.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = AccentPrimary, contentColor = DarkBackground)
                 ) {
-                    Text("Apply", fontWeight = FontWeight.Bold)
+                    Text(if (needsKey) "Add a key in Setup" else "Apply", fontWeight = FontWeight.Bold)
                 }
             }
         }

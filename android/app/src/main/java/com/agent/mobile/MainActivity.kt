@@ -15,6 +15,7 @@ import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
@@ -39,6 +40,15 @@ import com.agent.mobile.ui.legal.LegalTexts
 /** The selected bottom tab. Saveable, so rotation or a theme change does not jump back to the chat (#35). */
 @Composable
 internal fun rememberSelectedTab(initial: Int = 0): MutableIntState = rememberSaveable { mutableIntStateOf(initial) }
+
+/**
+ * Keeps each tab's saveable state (typed text, scroll position, handled requests) while another tab
+ * is shown. Without it, coming back to the chat lost the draft and repeated the "New task" shortcut.
+ */
+@Composable
+internal fun KeepTabState(tab: Int, content: @Composable () -> Unit) {
+    rememberSaveableStateHolder().SaveableStateProvider(tab, content)
+}
 
 class MainViewModel : androidx.lifecycle.ViewModel() {
     lateinit var bridgeClient: TermuxBridgeClient
@@ -186,16 +196,12 @@ class MainActivity : ComponentActivity() {
         // A share or shortcut that started the app (not again after rotation).
         if (savedInstanceState == null) viewModel.handleEntry(intent)
 
-        // Request notification permission on Android 13+
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
-            if (checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-                requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 101)
-            }
-        }
-
         val legalAlreadyAccepted = preferenceManager.loadAcceptedLegalVersion() >= LegalTexts.VERSION
-        // Start the foreground service only after the user accepted the terms.
-        if (legalAlreadyAccepted) AgentForegroundService.start(this)
+        // Start the foreground service and ask for permissions only after the user accepted the terms.
+        if (legalAlreadyAccepted) {
+            requestNotificationPermission()
+            AgentForegroundService.start(this)
+        }
 
         setContent {
             AutonomousAgentTheme {
@@ -205,6 +211,7 @@ class MainActivity : ComponentActivity() {
                         onAccept = {
                             preferenceManager.saveAcceptedLegalVersion(LegalTexts.VERSION)
                             legalAccepted = true
+                            requestNotificationPermission()
                             AgentForegroundService.start(this@MainActivity)
                         },
                         onDecline = { finish() }
@@ -337,7 +344,7 @@ class MainActivity : ComponentActivity() {
                                 .padding(innerPadding),
                             color = DarkBackground
                         ) {
-                            when (selectedTab) {
+                            KeepTabState(selectedTab) { when (selectedTab) {
                                 0 -> ChatScreen(
                                     agentEngine = agentEngine,
                                     bridgeClient = bridgeClient,
@@ -358,6 +365,18 @@ class MainActivity : ComponentActivity() {
                                         currentToken = newToken
                                         preferenceManager.saveAuthToken(newToken)
                                         bridgeClient.connect(newToken)
+                                    },
+                                    aiModelStep = { openUrl ->
+                                        val modelConfig by agentEngine.modelConfig.collectAsState()
+                                        val providerCheck = remember { com.agent.mobile.data.network.ProviderCheck() }
+                                        com.agent.mobile.ui.setup.AiModelCard(
+                                            config = modelConfig,
+                                            loadProfile = { preferenceManager.loadProviderProfile(it) },
+                                            onSave = { agentEngine.setModelConfig(it) },
+                                            check = { providerCheck.check(it) },
+                                            onOpenUrl = openUrl,
+                                            onOpenSettings = { selectedTab = 3 }
+                                        )
                                     }
                                 )
                                 3 -> SettingsScreen(
@@ -367,7 +386,7 @@ class MainActivity : ComponentActivity() {
                                     bridgeClient = bridgeClient,
                                     onOpenTutorial = { showTutorial = true }
                                 )
-                            }
+                            } }
                         }
                     }
 
@@ -392,6 +411,14 @@ class MainActivity : ComponentActivity() {
                 }
                 }
             }
+        }
+    }
+
+    /** Android 13+: needed for results and approval requests of background runs. */
+    private fun requestNotificationPermission() {
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.TIRAMISU) return
+        if (checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 101)
         }
     }
 

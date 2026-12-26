@@ -29,4 +29,21 @@ class TelegramFormatTest {
         assertTrue(chunks.all { it.length <= 1_000 })
         assertEquals(text.replace("\n", ""), chunks.joinToString("") { it }.replace("\n", ""))
     }
+
+    @Test
+    fun aCodeBlockAcrossChunksStaysACodeBlockInEach() {
+        val text = "Log:\n```kotlin\n" + (1..80).joinToString("\n") { "val line$it = $it" } + "\n```\nDone."
+        val chunks = TelegramFormat.split(text, max = 400)
+        assertTrue(chunks.size > 2)
+        assertTrue(chunks.all { it.length <= 400 })
+        chunks.forEach { c -> assertEquals("Fences are balanced in: $c", 0, c.lines().count { it.startsWith("```") } % 2) }
+        (1..80).forEach { i -> assertEquals(1, chunks.sumOf { c -> c.lines().count { it == "val line$i = $i" } }) }
+    }
+
+    @Test
+    fun emojiAreNeverCutInHalf() {
+        val chunks = TelegramFormat.split("a" + "😀".repeat(700), max = 500)
+        assertTrue(chunks.all { it.length <= 500 && !it.last().isHighSurrogate() && !it.first().isLowSurrogate() })
+        assertEquals(700, chunks.sumOf { c -> c.codePoints().filter { it == 0x1F600 }.count().toInt() })
+    }
 }

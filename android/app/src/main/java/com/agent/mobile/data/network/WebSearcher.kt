@@ -90,7 +90,7 @@ class WebSearcher(
                 val opening = block.substringBefore('>')
                 if (opening.contains("result--ad", ignoreCase = true)) continue
                 val link = TITLE_LINK.find(block) ?: TITLE_LINK_HREF_FIRST.find(block) ?: continue
-                val url = resolveUrl(decodeEntities(link.groupValues[1])) ?: continue
+                val url = resolveUrl(HtmlEntities.decode(link.groupValues[1])) ?: continue
                 if (url.contains("duckduckgo.com/y.js") || !seen.add(url)) continue
                 val title = clean(link.groupValues[2])
                 val snippet = SNIPPET.find(block)?.groupValues?.get(1)?.let { clean(it) }.orEmpty()
@@ -113,20 +113,7 @@ class WebSearcher(
             html.contains("anomaly", ignoreCase = true) || html.contains("captcha", ignoreCase = true)
 
         private fun clean(fragment: String): String =
-            SPACES.replace(decodeEntities(TAGS.replace(fragment, "")), " ").trim()
-
-        private fun decodeEntities(s: String): String = s
-            .replace("&nbsp;", " ")
-            .replace("&lt;", "<")
-            .replace("&gt;", ">")
-            .replace("&quot;", "\"")
-            .replace("&#x27;", "'")
-            .replace("&#39;", "'")
-            .replace(Regex("&#(\\d{1,6});")) { m ->
-                m.groupValues[1].toIntOrNull()?.takeIf { Character.isValidCodePoint(it) }
-                    ?.let { String(Character.toChars(it)) } ?: m.value
-            }
-            .replace("&amp;", "&")
+            SPACES.replace(HtmlEntities.decode(TAGS.replace(fragment, "")), " ").trim()
 
         /** Compact text form of the hits for the model. */
         fun format(query: String, hits: List<Hit>): String {

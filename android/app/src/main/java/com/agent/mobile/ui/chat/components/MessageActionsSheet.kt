@@ -11,8 +11,10 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.*
@@ -28,12 +30,13 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.agent.mobile.data.model.ChatMessage
+import com.agent.mobile.entry.TextAttachments
 import com.agent.mobile.ui.theme.*
 
 /**
  * Long-press menu for one message. Copying is always offered. For the user's own messages:
- * edit (puts the text back into the input) and send again (the same request as a new one).
- * For replies: read aloud, or stop reading.
+ * edit (puts the text back into the input), send again (the same request as a new one) and save as prompt.
+ * For replies: read aloud, or stop reading. For the latest answer without tool use: regenerate it.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -43,10 +46,13 @@ fun MessageActionsSheet(
     onDismiss: () -> Unit,
     onEdit: (() -> Unit)? = null,
     onReadAloud: (() -> Unit)? = null,
-    onStopReading: (() -> Unit)? = null
+    onStopReading: (() -> Unit)? = null,
+    onRegenerate: (() -> Unit)? = null,
+    onSaveAsPrompt: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
-    val preview = message.text.lineSequence().firstOrNull { it.isNotBlank() }?.trim()
+    val typed = TextAttachments.split(message.text).first
+    val preview = typed.lineSequence().firstOrNull { it.isNotBlank() }?.trim()
         ?: if (message.imageBase64 != null) "Image" else "Message"
 
     ModalBottomSheet(
@@ -66,7 +72,7 @@ fun MessageActionsSheet(
             Spacer(modifier = Modifier.height(8.dp))
             SheetAction(label = "Copy text", icon = Icons.Default.ContentCopy) {
                 val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                clipboard.setPrimaryClip(ClipData.newPlainText("Message", message.text))
+                clipboard.setPrimaryClip(ClipData.newPlainText("Message", typed))
                 Toast.makeText(context, "Copied", Toast.LENGTH_SHORT).show()
                 onDismiss()
             }
@@ -75,6 +81,12 @@ fun MessageActionsSheet(
             }
             if (onResend != null) {
                 SheetAction(label = "Send again", icon = Icons.Default.Replay) { onResend() }
+            }
+            if (onSaveAsPrompt != null) {
+                SheetAction(label = "Save as prompt", icon = Icons.Default.BookmarkAdd) { onSaveAsPrompt() }
+            }
+            if (onRegenerate != null) {
+                SheetAction(label = "Regenerate answer", icon = Icons.Default.Refresh) { onRegenerate() }
             }
             if (onStopReading != null) {
                 SheetAction(label = "Stop reading", icon = Icons.Default.Stop) { onStopReading() }

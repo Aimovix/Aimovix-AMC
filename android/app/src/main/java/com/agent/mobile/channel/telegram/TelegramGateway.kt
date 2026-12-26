@@ -67,6 +67,10 @@ class TelegramGateway(
     private class ChatSlot(val agent: ChannelAgent) {
         @Volatile
         var job: Job? = null
+
+        /** The user ended the running turn (/stop, unpairing), as opposed to the gateway shutting down. */
+        @Volatile
+        var stoppedByUser = false
     }
 
     private class PendingApproval(val chatId: Long, val text: String, val decision: CompletableDeferred<Boolean>)
@@ -106,13 +110,15 @@ class TelegramGateway(
     suspend fun askParkedApproval(approvalId: String, text: String) {
         for (user in store.get().paired) {
             try {
-                api.sendMessage(
-                    user.id, "🔐 Approval needed (background task)\n\n${text.take(1_500)}",
-                    buttons = listOf(
-                        TelegramBotApi.Button("✅ Approve", "$PARKED_PREFIX$approvalId:y"),
-                        TelegramBotApi.Button("❌ Reject", "$PARKED_PREFIX$approvalId:n")
+                withSendRetry {
+                    api.sendMessage(
+                        user.id, "🔐 Approval needed (background task)\n\n${text.take(1_500)}",
+                        buttons = listOf(
+                            TelegramBotApi.Button("✅ Approve", "$PARKED_PREFIX$approvalId:y"),
+                            TelegramBotApi.Button("❌ Reject", "$PARKED_PREFIX$approvalId:n")
+                        )
                     )
-                )
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -127,17 +133,23 @@ class TelegramGateway(
      * Private chats have the user's id as chat id.
      */
     fun forget(userId: Long) {
-        store.update { st -> st.copy(paired = st.paired.filterNot { it.id == userId }, sessions = st.sessions - userId) }
+        store.update { it.withoutUser(userId) }
         approvals.entries.removeIf { (_, pending) ->
             (pending.chatId == userId).also { if (it) pending.decision.complete(false) }
         }
-        chats.remove(userId)?.let { slot ->
-            val job = slot.job
-            if (job == null || !job.isActive) slot.agent.close() else {
-                job.invokeOnCompletion { slot.agent.close() }
-                job.cancel()
-            }
+        chats.remove(userId)?.let { shutDown(it, byUser = true) }
+    }
+
+    /** Ends the slot's running turn, if any, and closes its agent afterwards. */
+    private fun shutDown(slot: ChatSlot, byUser: Boolean) {
+        val job = slot.job
+        if (job == null || !job.isActive) {
+            slot.agent.close()
+            return
         }
+        if (byUser) slot.stoppedByUser = true
+        job.invokeOnCompletion { slot.agent.close() }
+        job.cancel()
     }
 
     /** True while the agent works on a message from [chatId]. */
@@ -151,18 +163,11 @@ class TelegramGateway(
     suspend fun stop() {
         pollJob?.cancelAndJoin()
         pollJob = null
+        // Interrupted turns stay in pendingTurns: the next start continues them (#7).
+        chats.values.forEach { shutDown(it, byUser = false) }
+        chats.clear()
         approvals.values.forEach { it.decision.complete(false) }
         approvals.clear()
-        chats.values.forEach { slot ->
-            val job = slot.job
-            if (job == null || !job.isActive) {
-                slot.agent.close()
-            } else {
-                job.invokeOnCompletion { slot.agent.close() }
-                job.cancel()
-            }
-        }
-        chats.clear()
         _status.value = Status.Stopped
     }
 
@@ -233,17 +238,31 @@ class TelegramGateway(
     /** Messages that were in work when AMC stopped (#7): continue them in their conversation. */
     internal suspend fun resumePendingTurns() {
         val pending = store.get().pendingTurns
-        for ((chatId, text) in pending) {
-            if (!store.get().isPaired(chatId) || chats[chatId]?.job?.isActive == true) {
+        for ((chatId, remembered) in pending) {
+            if (chats[chatId]?.job?.isActive == true) continue // a newer turn of this chat already runs
+            val text = remembered.trimStart(RESUME_MARK)
+            val resumes = remembered.length - text.length
+            if (!store.get().isPaired(chatId)) {
                 store.update { it.copy(pendingTurns = it.pendingTurns - chatId) }
+                continue
+            }
+            if (text.startsWith(PHOTO_MARK) || resumes >= MAX_TURN_RESUMES) {
+                // The photo is not kept, and a turn that keeps being interrupted must not run forever.
+                store.update { it.copy(pendingTurns = it.pendingTurns - chatId) }
+                send(chatId, "♻️ AMC was restarted before your last message was finished. Please send it again if you still need it.")
                 continue
             }
             send(chatId, "♻️ AMC was restarted while working on your message. Continuing it now.")
             val m = TelegramBotApi.Message(messageId = 0, chatId = chatId, chatType = "private", fromId = chatId, fromName = "", text = "")
             val note = "${com.agent.mobile.agent.ResumeRequest.RESTART_NOTE}\n\nThe message you were working on: $text"
             val slot = chats.getOrPut(chatId) { ChatSlot(agentFactory(chatId)) }
-            slot.job = scope.launch { runTurn(m, note, slot) }
+            startTurn(slot, m, note, remember = RESUME_MARK.toString().repeat(resumes + 1) + text)
         }
+    }
+
+    private fun startTurn(slot: ChatSlot, m: TelegramBotApi.Message, text: String, remember: String) {
+        slot.stoppedByUser = false
+        slot.job = scope.launch { runTurn(m, text, slot, remember) }
     }
 
     // -------------------------------------------------------------------------------------------
@@ -276,10 +295,12 @@ class TelegramGateway(
                 }
             }
             "/stop" -> {
-                val job = chats[m.chatId]?.job
+                val slot = chats[m.chatId]
+                val job = slot?.job
                 // The emergency brake also reaches unattended background runs (scheduled, triggers).
                 val background = com.agent.mobile.agent.RunRegistry.stopAll(unattendedOnly = true)
                 if (job?.isActive == true) {
+                    slot.stoppedByUser = true
                     job.cancel()
                     send(m.chatId, "🛑 Stopping the current task…" + if (background > 0) " Also stopped $background background run(s)." else "")
                 } else if (background > 0) {
@@ -290,14 +311,7 @@ class TelegramGateway(
             }
             "/status" -> send(m.chatId, statusText(m.chatId))
             "/unpair" -> {
-                chats.remove(m.chatId)?.let { slot ->
-                    val job = slot.job
-                    if (job == null || !job.isActive) slot.agent.close() else {
-                        job.invokeOnCompletion { slot.agent.close() }
-                        job.cancel()
-                    }
-                }
-                store.update { st -> st.copy(paired = st.paired.filterNot { it.id == m.fromId }, sessions = st.sessions - m.chatId) }
+                forget(m.fromId)
                 send(m.chatId, "🔓 This Telegram account is no longer paired with AMC.")
             }
             else -> handleTask(m, text)
@@ -373,10 +387,11 @@ class TelegramGateway(
             }
             return
         }
-        slot.job = scope.launch { runTurn(m, text, slot) }
+        val remember = if (m.photoFileId != null) "$PHOTO_MARK $text".trim() else text
+        startTurn(slot, m, text, remember)
     }
 
-    private suspend fun runTurn(m: TelegramBotApi.Message, text: String, slot: ChatSlot) = coroutineScope {
+    private suspend fun runTurn(m: TelegramBotApi.Message, text: String, slot: ChatSlot, remember: String) = coroutineScope {
         val chatId = m.chatId
         onTurnActive(true)
         val typing = launch {
@@ -392,7 +407,7 @@ class TelegramGateway(
             }
         }
         // Remembered until the turn ends: if AMC dies meanwhile, the next start continues it (#7).
-        store.update { it.copy(pendingTurns = it.pendingTurns + (chatId to text.ifBlank { "(photo)" }.take(2_000))) }
+        store.update { it.copy(pendingTurns = it.pendingTurns + (chatId to remember.take(2_000))) }
         var finishedNormally = false
         try {
             var imageBase64: String? = null
@@ -440,9 +455,10 @@ class TelegramGateway(
             sendReply(chatId, reply)
             finishedNormally = true
         } catch (e: CancellationException) {
-            // /stop or unpairing: the user ended it, nothing to continue later.
-            finishedNormally = true
-            if (store.get().isPaired(m.fromId)) withContext(NonCancellable) { trySend(chatId, "🛑 Stopped.") }
+            // /stop or unpairing: the user ended it, nothing to continue later. When the gateway or
+            // AMC itself shuts down, the turn stays remembered and the next start continues it.
+            finishedNormally = slot.stoppedByUser
+            if (slot.stoppedByUser && store.get().isPaired(m.fromId)) withContext(NonCancellable) { trySend(chatId, "🛑 Stopped.") }
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "Telegram turn failed: ${e.message}", e)
@@ -472,36 +488,28 @@ class TelegramGateway(
         approvals[id] = PendingApproval(chatId, text, decision)
         // A short network hiccup must not count as "rejected": retry with backoff, and if the
         // question cannot be delivered at all, say so instead of rejecting (#28).
-        var messageId: Long? = null
-        var lastError: Exception? = null
-        for (attempt in 0 until SEND_ATTEMPTS) {
-            try {
-                messageId = api.sendMessage(
+        val messageId = try {
+            withSendRetry {
+                api.sendMessage(
                     chatId, text,
                     buttons = listOf(
                         TelegramBotApi.Button("✅ Approve", "ap:$id:y"),
                         TelegramBotApi.Button("❌ Reject", "ap:$id:n")
                     )
                 )
-                break
-            } catch (e: CancellationException) {
-                approvals.remove(id)
-                throw e
-            } catch (e: Exception) {
-                lastError = e
-                Log.w(TAG, "Could not send approval request (attempt ${attempt + 1}): ${e.message}")
-                if (attempt < SEND_ATTEMPTS - 1) delay(sendRetryBaseMs * (1L shl attempt))
             }
-        }
-        if (messageId == null) {
+        } catch (e: CancellationException) {
+            approvals.remove(id)
+            throw e
+        } catch (e: Exception) {
             approvals.remove(id)
             throw com.agent.mobile.agent.ApprovalUnreachableException(
-                "The approval request could not be sent to Telegram (${lastError?.message ?: "network error"})."
+                "The approval request could not be sent to Telegram (${e.message ?: "network error"})."
             )
         }
         return try {
             val answer = withTimeoutOrNull(approvalTimeoutMs) { decision.await() }
-            if (answer == null) tryEdit(chatId, messageId!!, "$text\n\n⌛ No answer: not executed.")
+            if (answer == null) tryEdit(chatId, messageId, "$text\n\n⌛ No answer: not executed.")
             answer ?: false
         } finally {
             approvals.remove(id)
@@ -577,10 +585,32 @@ class TelegramGateway(
     private suspend fun sendReply(chatId: Long, text: String) {
         for (chunk in TelegramFormat.split(text)) {
             try {
-                api.sendMessage(chatId, TelegramFormat.toHtml(chunk), parseMode = "HTML")
+                withSendRetry { api.sendMessage(chatId, TelegramFormat.toHtml(chunk), parseMode = "HTML") }
             } catch (e: TelegramBotApi.ApiException) {
+                if (e.code != 400) throw e
                 // Formatting rejected (unbalanced tags etc.): send as plain text.
-                api.sendMessage(chatId, chunk)
+                withSendRetry { api.sendMessage(chatId, chunk) }
+            }
+        }
+    }
+
+    /**
+     * Runs one API call and repeats it after network errors, server errors and rate limits (waiting
+     * as long as Telegram asks), so a short hiccup does not lose a finished answer or an approval.
+     */
+    private suspend fun <T> withSendRetry(block: suspend () -> T): T {
+        var attempt = 0
+        while (true) {
+            try {
+                return block()
+            } catch (e: IOException) {
+                val apiError = e as? TelegramBotApi.ApiException
+                val temporary = apiError == null || apiError.code == 429 || apiError.code >= 500
+                if (!temporary || attempt >= SEND_ATTEMPTS - 1) throw e
+                Log.w(TAG, "Sending failed (attempt ${attempt + 1}): ${e.message}")
+                val asked = ((apiError?.retryAfterSeconds ?: 0) * 1_000L).coerceAtMost(MAX_RETRY_AFTER_MS)
+                delay(maxOf(sendRetryBaseMs * (1L shl attempt), asked))
+                attempt++
             }
         }
     }
@@ -621,6 +651,12 @@ class TelegramGateway(
         private const val TAG = "TelegramGateway"
         private const val NOTICE_INTERVAL_MS = 10 * 60_000L
         private const val SEND_ATTEMPTS = 3
+        private const val MAX_RETRY_AFTER_MS = 60_000L
+
+        /** In front of a remembered turn: once per restart that already continued it. */
+        private const val RESUME_MARK = '\u21BB'
+        private const val MAX_TURN_RESUMES = 3
+        private const val PHOTO_MARK = "(photo)"
 
         /** Callback data prefix of buttons for approvals parked by background runs. */
         const val PARKED_PREFIX = "pk:"

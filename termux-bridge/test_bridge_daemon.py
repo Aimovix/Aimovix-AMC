@@ -98,7 +98,7 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         await self.execute(client, cmd)
         self.assertIn("ready", (await self.receive(client))["data"])
         await client.send(json.dumps({"action": "ping", "timestamp": 123}))
-        self.assertEqual((await self.receive(client))["type"], "pong")
+        self.assertEqual((await self.until(client, "pong"))[-1]["timestamp"], 123)
         await client.send(json.dumps({"action": "interrupt"}))
         messages = await self.until(client, "completed")
         self.assertTrue(any(m["type"] == "interrupted" for m in messages))
@@ -587,6 +587,27 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(messages[-1]["execution_id"], "mine")
         self.assertEqual(messages[-1]["exit_code"], 0)
 
+    async def test_reconnect_confirms_first_then_delivers_a_result_that_came_meanwhile(self):
+        owner = await self.connect()
+        cmd = make_python_cmd("-u", "-c", "import time; print('one', flush=True); time.sleep(0.3); print('two', flush=True)")
+        await self.execute(owner, cmd, execution_id="ended")
+        self.assertIn("one", (await self.receive(owner))["data"])
+        await owner.close()
+        self.clients.remove(owner)
+        for _ in range(100):
+            session = bridge.DETACHED_SESSIONS.get("ended")
+            if session is not None and any(e["type"] == "completed" for e in session.buffered_events):
+                break
+            await asyncio.sleep(0.05)
+
+        again = await websockets.connect(self.url)
+        self.clients.append(again)
+        back = await self.auth(again, claim="own", execution_ids=["ended"])  # auth_ok is the first message
+        self.assertEqual(back["reattached"], ["ended"])
+        messages = await self.until(again, "completed")
+        self.assertIn("two", "".join(m.get("data", "") for m in messages))
+        self.assertEqual(messages[-1]["exit_code"], 0)
+
     async def test_background_job_survives_reconnect_and_reports_new_output(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(bridge, "JOBS_DIR", Path(tmp)):
             client = await self.connect()
@@ -624,6 +645,92 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(any(j["job_id"] == job_id for j in jobs))
             await client.send(json.dumps({"action": "job_status", "job_id": "nope", "request_id": "d"}))
             self.assertFalse((await self.until(client, "job_result"))[-1]["ok"])
+
+
+    @unittest.skipIf(sys.platform == "win32", "needs a POSIX shell")
+    async def test_background_child_does_not_hold_the_command_open(self):
+        client = await self.connect()
+        started = time.monotonic()
+        await self.execute(client, "sleep 30 & echo started $!", timeout_ms=20000)
+        messages = await self.until(client, "completed")
+        self.assertLess(time.monotonic() - started, 8)
+        self.assertEqual(messages[-1]["exit_code"], 0)
+        output = "".join(m["data"] for m in messages if m["type"] == "stdout")
+        pid = int(output.split()[1])
+        try:
+            os.kill(pid, 0)  # still running: only the command ended, not the child
+            self.assertTrue(any("background" in m.get("data", "") for m in messages if m["type"] == "stderr"))
+        finally:
+            os.kill(pid, 9)
+
+    async def test_repeated_auth_keeps_the_session_and_its_commands(self):
+        client = await self.connect()
+        await self.execute(client, make_python_cmd("-c", "import time; time.sleep(1); print('done')"))
+        await self.auth(client)
+        messages = await self.until(client, "completed")
+        self.assertIn("done", "".join(m.get("data", "") for m in messages))
+
+    async def test_buffered_output_is_sent_once_and_before_newer_output(self):
+        class Socket:
+            def __init__(self, fail_after=None):
+                self.sent, self.fail_after = [], fail_after
+
+            async def send(self, text):
+                if self.fail_after is not None and len(self.sent) >= self.fail_after:
+                    raise bridge.websockets.exceptions.ConnectionClosedOK(None, None)
+                self.sent.append(json.loads(text))
+                await asyncio.sleep(0.01)
+
+        session = bridge.BridgeSession(None)
+        for i in range(3):
+            await session.send("stdout", execution_id="x", data=str(i))
+        first, second = Socket(fail_after=2), Socket()
+        await session.attach(first)
+        self.assertIsNone(session.websocket)
+        attaching = asyncio.create_task(session.attach(second))
+        await asyncio.sleep(0.005)
+        await session.send("stdout", execution_id="x", data="3")
+        await session.send("completed", execution_id="x", exit_code=0)
+        await attaching
+        self.assertEqual([m["type"] for m in first.sent + second.sent].count("auth_ok"), 2)
+        self.assertEqual("auth_ok", second.sent.pop(0)["type"])
+        self.assertEqual([m["data"] for m in first.sent[1:]], ["0"])
+        self.assertEqual([m.get("data", m["type"]) for m in second.sent], ["1", "2", "3", "completed"])
+
+    async def test_cd_dash_returns_to_the_previous_folder(self):
+        with tempfile.TemporaryDirectory() as folder:
+            client = await self.connect()
+            before = None
+            for command in ("cd " + shlex.quote(folder), "cd -"):
+                await self.execute(client, command)
+                done = (await self.until(client, "completed"))[-1]
+                self.assertEqual(done["exit_code"], 0)
+                before = done["cwd"]
+            self.assertEqual(os.path.realpath(before), os.path.realpath(bridge.DEFAULT_CWD))
+
+    async def test_bridge_token_cannot_be_read(self):
+        client = await self.connect()
+        await client.send(json.dumps({"action": "read_file", "path": "~/.termux_agent_token", "request_id": "r"}))
+        reply = await self.receive(client)
+        self.assertEqual(reply["type"], "error")
+        self.assertNotIn(bridge.AUTH_TOKEN, json.dumps(reply))
+
+    async def test_old_finished_jobs_and_logs_are_pruned(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(bridge, "JOBS_DIR", Path(folder)), \
+                patch.object(bridge, "MAX_FINISHED_JOBS", 2), patch.dict(bridge.JOBS, clear=True):
+            for i in range(4):
+                job = bridge.Job(f"0000000{i}", "n", "true", folder)
+                job.exit_code, job.finished_at = 0, float(i + 1)
+                job.log_path.write_text("log")
+                os.utime(job.log_path, (i + 1, i + 1))
+                bridge.JOBS[job.job_id] = job
+            keep = Path(folder) / "my-notes.log"
+            keep.write_text("not a job log")
+            os.utime(keep, (0, 0))
+            bridge.prune_jobs()
+            self.assertEqual(sorted(bridge.JOBS), ["00000002", "00000003"])
+            self.assertEqual(sorted(p.name for p in Path(folder).iterdir()),
+                             ["00000002.log", "00000003.log", "my-notes.log"])
 
 
 class ServiceOwnershipTests(unittest.IsolatedAsyncioTestCase):

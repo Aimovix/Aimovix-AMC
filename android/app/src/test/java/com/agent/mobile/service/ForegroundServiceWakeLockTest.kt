@@ -31,4 +31,37 @@ class ForegroundServiceWakeLockTest {
         assertFalse("Run ended: wake lock released", service.holdsWakeLock)
         controller.destroy()
     }
+
+    /** A run longer than the lock's own time limit keeps the phone awake: the lock is renewed. */
+    @Test
+    fun wakeLockIsRenewedDuringLongRuns() {
+        val controller = Robolectric.buildService(AgentForegroundService::class.java).create()
+        val service = controller.get()
+        RunRegistry.register(RunRegistry.ActiveRun("w2", "Long job", RunMode.UNATTENDED, "SCHEDULE", null, unattended = true)) {}
+        try {
+            repeat(5) {
+                shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMinutes(61))
+                assertTrue("Still held after ${it + 1} h", service.holdsWakeLock)
+            }
+        } finally {
+            RunRegistry.unregister("w2")
+        }
+        shadowOf(Looper.getMainLooper()).idle()
+        assertFalse(service.holdsWakeLock)
+        controller.destroy()
+    }
+
+    /** Starting the service again during a run must not replace the run in the notification. */
+    @Test
+    fun theNotificationShowsTheRunningTask() {
+        RunRegistry.register(RunRegistry.ActiveRun("w3", "Nightly backup", RunMode.UNATTENDED, "SCHEDULE", null, unattended = true)) {}
+        val controller = Robolectric.buildService(AgentForegroundService::class.java).create().startCommand(0, 1)
+        try {
+            val extras = shadowOf(controller.get()).lastForegroundNotification.extras
+            assertTrue(extras.getCharSequence(android.app.Notification.EXTRA_TEXT).toString().contains("Nightly backup"))
+        } finally {
+            RunRegistry.unregister("w3")
+            controller.destroy()
+        }
+    }
 }

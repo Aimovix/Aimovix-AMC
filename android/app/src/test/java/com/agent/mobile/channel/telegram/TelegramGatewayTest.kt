@@ -47,6 +47,8 @@ class TelegramGatewayTest {
     private val pairedEvents = CopyOnWriteArrayList<PairedUser>()
     /** Approval messages (with buttons) that fail before one gets through (#28). */
     private val failingButtonSends = java.util.concurrent.atomic.AtomicInteger(0)
+    /** Plain replies that fail with a server error before one gets through. */
+    private val failingReplies = java.util.concurrent.atomic.AtomicInteger(0)
 
     private val owner = 4242L
     private val stranger = 666L
@@ -85,6 +87,9 @@ class TelegramGatewayTest {
                     .associate { URLDecoder.decode(it.substringBefore('='), "UTF-8") to URLDecoder.decode(it.substringAfter('='), "UTF-8") }
                 calls += ApiCall(method, params)
                 if (method == "sendMessage" && params.containsKey("reply_markup") && failingButtonSends.getAndDecrement() > 0) {
+                    return MockResponse().setResponseCode(502).setBody("""{"ok":false,"error_code":502,"description":"Bad Gateway"}""")
+                }
+                if (method == "sendMessage" && !params.containsKey("reply_markup") && failingReplies.getAndDecrement() > 0) {
                     return MockResponse().setResponseCode(502).setBody("""{"ok":false,"error_code":502,"description":"Bad Gateway"}""")
                 }
                 val result: Any = when (method) {
@@ -413,5 +418,76 @@ class TelegramGatewayTest {
         }
         assertNotNull("Nothing got through: unreachable, not a rejection", error)
         failingButtonSends.set(0)
+    }
+
+    /** Shutting the gateway down (app closed, settings changed) is not /stop: the turn goes on later. */
+    @Test
+    fun aShutdownKeepsTheTurnForTheNextStartButStopDoesNot() = runBlocking {
+        pairOwner()
+        agent.behaviour = { awaitCancellation() }
+        gateway.handleUpdate(message(owner, "Back up my photos"))
+        waitUntil { agent.requests.isNotEmpty() }
+        gateway.stop()
+        delay(300)
+        assertEquals("Back up my photos", store.get().pendingTurns[owner])
+        assertTrue(sentTexts(owner).none { it.contains("Stopped") })
+
+        gateway.handleUpdate(message(owner, "Second task"))
+        waitUntil { agent.requests.size == 2 }
+        gateway.handleUpdate(message(owner, "/stop"))
+        waitUntil { sentTexts(owner).any { it.contains("Stopped") } }
+        waitUntil { store.get().pendingTurns.isEmpty() }
+    }
+
+    @Test
+    fun aTurnThatKeepsBeingInterruptedIsGivenUp() = runBlocking {
+        pairOwner()
+        agent.behaviour = { awaitCancellation() }
+        store.update { it.copy(pendingTurns = mapOf(owner to "Sort my downloads")) }
+        repeat(3) { round ->
+            gateway.resumePendingTurns()
+            waitUntil { agent.requests.size == round + 1 }
+            assertEquals("The note is not nested", 1, agent.requests.last().text.split("The message you were working on:").size - 1)
+            gateway.stop()
+            delay(100)
+        }
+        gateway.resumePendingTurns()
+        assertEquals("No fourth try", 3, agent.requests.size)
+        assertTrue(store.get().pendingTurns.isEmpty())
+        assertTrue(sentTexts(owner).last().contains("send it again"))
+    }
+
+    @Test
+    fun anInterruptedPhotoIsNotContinuedWithoutThePhoto() = runBlocking {
+        pairOwner()
+        store.update { it.copy(pendingTurns = mapOf(owner to "(photo) What is this?")) }
+        gateway.resumePendingTurns()
+        assertTrue(agent.requests.isEmpty())
+        assertTrue(store.get().pendingTurns.isEmpty())
+        assertTrue(sentTexts(owner).single().contains("send it again"))
+    }
+
+    /** A finished answer must survive a short Telegram outage. */
+    @Test
+    fun repliesAreSentAgainAfterAServerError() = runBlocking {
+        pairOwner()
+        val quick = TelegramGateway(
+            api = TelegramBotApi("TEST:TOKEN", baseUrl = server.url("/").toString().trimEnd('/')),
+            store = store, agentFactory = { agent }, scope = scope, sendRetryBaseMs = 10L
+        )
+        failingReplies.set(2)
+        quick.handleUpdate(message(owner, "hello"))
+        waitUntil { store.get().pendingTurns.isEmpty() && !quick.isTurnActive(owner) }
+        assertEquals("Two failures, then delivered", 3, sentTexts(owner).count { it.contains("hello") })
+        assertTrue("Still sent as formatted text", sentTexts(owner).last().contains("<b>Done:</b>"))
+    }
+
+    @Test
+    fun unpairingForgetsTheRememberedTurn() = runBlocking {
+        pairOwner()
+        store.update { it.copy(pendingTurns = mapOf(owner to "x")) }
+        gateway.handleUpdate(message(owner, "/unpair"))
+        assertFalse(store.get().isPaired(owner))
+        assertTrue(store.get().pendingTurns.isEmpty())
     }
 }

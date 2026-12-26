@@ -421,5 +421,91 @@ class LlmClientTest {
         assertFalse(request.path.orEmpty().contains("key="))
         assertEquals("AIzaSecretKey", request.getHeader("x-goog-api-key"))
     }
-}
 
+    private fun openAi(body: String): List<LlmClient.LlmStreamEvent> = runBlocking {
+        mockServer.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody(body))
+        llmClient.streamRequest(
+            ModelConfig(provider = ProviderType.OPENAI, modelName = "m", apiKey = "k", baseUrl = mockServer.url("/v1").toString()),
+            "S", listOf(ChatMessage(role = MessageRole.USER, text = "hi"))
+        ).toList()
+    }
+
+    private fun claude(body: String, vararg messages: ChatMessage): List<LlmClient.LlmStreamEvent> = runBlocking {
+        mockServer.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody(body))
+        llmClient.streamRequest(
+            ModelConfig(provider = ProviderType.CLAUDE, modelName = "claude-opus-5-5", apiKey = "k", baseUrl = mockServer.url("/v1").toString()),
+            "S", messages.toList().ifEmpty { listOf(ChatMessage(role = MessageRole.USER, text = "hi")) }
+        ).toList()
+    }
+
+    /** Some compatible servers never send [DONE]; a finish_reason ends the reply as well. */
+    @Test
+    fun aReplyWithFinishReasonButWithoutDoneIsComplete() {
+        val events = openAi("data: {\"choices\":[{\"delta\":{\"content\":\"hello\"},\"finish_reason\":\"stop\"}]}\n\n")
+        assertEquals("hello", (events.last() as LlmClient.LlmStreamEvent.Completed).fullText)
+    }
+
+    /** Follow-up chunks of a tool call carry JSON null for id and name on several servers. */
+    @Test
+    fun nullFieldsInToolCallChunksDoNotOverwriteTheCall() {
+        val events = openAi(
+            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"function\":{\"name\":\"read_file\",\"arguments\":null}}]}}]}\n\n" +
+                "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":null,\"function\":{\"name\":null,\"arguments\":\"{\\\"path\\\":\\\"a.txt\\\"}\"}}]}}]}\n\n" +
+                "data: [DONE]\n\n"
+        )
+        val call = events.filterIsInstance<LlmClient.LlmStreamEvent.ToolCallDetected>().single().toolCall
+        assertEquals("c1", call.id)
+        assertEquals("read_file", call.name)
+        assertEquals("a.txt", call.arguments["path"])
+    }
+
+    @Test
+    fun geminiThoughtsAreNotPartOfTheAnswer() = runBlocking {
+        mockServer.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody(
+            "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"secret plan\",\"thought\":true},{\"text\":\"Answer\"}]},\"finishReason\":\"STOP\"}]}\n\n"
+        ))
+        val events = llmClient.streamRequest(geminiConfig(), "S", listOf(ChatMessage(role = MessageRole.USER, text = "hi"))).toList()
+        assertEquals("Answer", (events.last() as LlmClient.LlmStreamEvent.Completed).fullText)
+    }
+
+    /** Claude reports cached prompt tokens separately; they count as prompt tokens at their own price. */
+    @Test
+    fun claudeCacheTokensAreCountedAndPriced() {
+        val events = claude(
+            "data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":1000,\"cache_creation_input_tokens\":2000,\"cache_read_input_tokens\":10000}}}\n\n" +
+                "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"ok\"}}\n\n" +
+                "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":100}}\n\n" +
+                "data: {\"type\":\"message_stop\"}\n\n"
+        )
+        val done = events.last() as LlmClient.LlmStreamEvent.Completed
+        assertEquals(13_000, done.promptTokens)
+        assertEquals(100, done.completionTokens)
+        // 1000 + 2000 * 1.25 + 10000 * 0.05 = 4000 prompt tokens at 4 USD, 100 at 20 USD per million.
+        assertEquals((4_000 * 4.0 + 100 * 20.0) / 1_000_000, done.estimatedCostUsd, 1e-9)
+    }
+
+    /** The Claude API rejects whitespace-only text blocks, which would block the whole chat for good. */
+    @Test
+    fun blankMessagesAreNotSentToClaudeAsText() {
+        claude(
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"ok\"}}\n\ndata: {\"type\":\"message_stop\"}\n\n",
+            ChatMessage(role = MessageRole.USER, text = "hi"),
+            ChatMessage(role = MessageRole.ASSISTANT, text = " \n"),
+            ChatMessage(role = MessageRole.USER, text = "again")
+        )
+        val messages = org.json.JSONObject(mockServer.takeRequest().body.readUtf8()).getJSONArray("messages")
+        for (i in 0 until messages.length()) {
+            val content = messages.getJSONObject(i).optJSONArray("content") ?: continue
+            for (j in 0 until content.length()) {
+                val block = content.getJSONObject(j)
+                if (block.optString("type") == "text") assertTrue("$messages", block.getString("text").isNotBlank())
+            }
+        }
+    }
+
+    @Test
+    fun timeoutsAndServerErrorsAreWorthARetry() {
+        assertTrue(listOf(408, 429, 500, 503, 529).all { LlmClient.isRetryableStatus(it) })
+        assertFalse(listOf(400, 401, 403, 404).any { LlmClient.isRetryableStatus(it) })
+    }
+}

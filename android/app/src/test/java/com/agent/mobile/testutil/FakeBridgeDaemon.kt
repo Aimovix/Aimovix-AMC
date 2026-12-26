@@ -37,6 +37,9 @@ class FakeBridgeDaemon(
     @Volatile
     var cwd = "/home"
     val jobs = ConcurrentHashMap<String, String>()
+    /** When set, job requests are answered with this error message. */
+    @Volatile
+    var rejectJobs: String? = null
 
     val host: String get() = server.hostName
     val port: Int get() = server.port
@@ -144,6 +147,10 @@ class FakeBridgeDaemon(
                 }
                 "sys_info" -> webSocket.send(JSONObject().put("type", "sys_info").put("cwd", "/home").toString())
                 "job_start", "job_status", "job_stop", "job_list" -> {
+                    rejectJobs?.let { error ->
+                        webSocket.send(JSONObject().put("type", "error").put("request_id", msg.optString("request_id")).put("error", error).toString())
+                        return
+                    }
                     val reply = JSONObject().put("type", "job_result").put("request_id", msg.optString("request_id")).put("ok", true)
                     when (msg.optString("action")) {
                         "job_start" -> {

@@ -145,4 +145,19 @@ class FileToolsTest {
         assertEquals("Server runs.", result.summary)
         assertEquals("python -m http.server 8080", daemon.jobs["j1"])
     }
+
+    /** The bridge shows bytes that are not UTF-8 as U+FFFD; writing that text back would destroy them. */
+    @Test
+    fun editFileRefusesFilesThatAreNotUtf8() = runBlocking {
+        val original = "name = Gr\uFFFDn\nport = 80\n"
+        daemon.files["~/latin1.ini"] = original
+        llm.tool("edit_file", JSONObject().put("path", "~/latin1.ini").put("old_text", "port = 80").put("new_text", "port = 81"))
+        llm.step { body ->
+            assertTrue(ScriptedLlm.lastToolResult(body).contains("not a plain UTF-8"))
+            ScriptedLlm.sse(ScriptedLlm.textChunk("Done."))
+        }
+        engine.runHeadless("t", "change the port", RunMode.UNATTENDED)
+        assertEquals(original, daemon.files["~/latin1.ini"])
+        assertTrue(daemon.received.none { it.optString("action") == "write_file" })
+    }
 }

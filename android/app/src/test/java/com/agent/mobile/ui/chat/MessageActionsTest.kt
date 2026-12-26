@@ -72,4 +72,19 @@ class MessageActionsTest {
         compose.onNodeWithText("Stop reading").performSemanticsAction(SemanticsActions.OnClick)
         assertTrue(stopped)
     }
+
+    @Test
+    fun theLatestAnswerCanBeRegenerated() {
+        var again = false
+        compose.setContent {
+            MessageActionsSheet(
+                message = ChatMessage(role = MessageRole.ASSISTANT, text = "Done."),
+                onResend = null,
+                onDismiss = {},
+                onRegenerate = { again = true }
+            )
+        }
+        compose.onNodeWithText("Regenerate answer").performSemanticsAction(SemanticsActions.OnClick)
+        assertTrue(again)
+    }
 }

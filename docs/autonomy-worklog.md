@@ -207,6 +207,6 @@ README, PROJECT.md (Features 28–31, Versionsgeschichte), SECURITY.md (Unbeaufs
 3. **#19 Rest:** Pro-App-Freigabe für Telegram-Läufe in beaufsichtigten Modi (gleicher Vorbehalt).
 4. **Injection-Schutz verbessern:** Herkunft pro Werkzeugaufruf statt Fragment-Heuristik (z. B. Kennzeichnung, welche Argumente aus fremden Inhalten stammen).
 5. **Lektionen zusammenfassen** statt ersetzen/rotieren, wenn viele ähnliche Lektionen entstehen.
-6. **Teil E weiter:** Sitzungen anheften/umbenennen, Datei-Anhänge (PDF/Text) direkt im Chat, Startbildschirm-Widget, Antwort neu erzeugen.
+6. **Teil E weiter:** PDF-Anhänge und Startbildschirm-Widget. (Erledigt im Dezember 2026: Anheften/Umbenennen, Textdateien, Antwort neu erzeugen, siehe Feature 32 in PROJECT.md.)
 7. **AutonomousAgentEngine.kt verkleinern** (über 3000 Zeilen): Werkzeug-Dispatch und Freigabepfad in eigene Klassen.
 8. **command_audits** abschaffen, sobald die alten Tests auf das neue Audit umgestellt werden dürfen.

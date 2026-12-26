@@ -11,9 +11,17 @@ import com.agent.mobile.data.model.ProviderType
 import java.security.GeneralSecurityException
 
 class PreferenceManager(
-    context: Context,
+    private val context: Context,
     prefsOverride: SharedPreferences? = null
 ) {
+
+    /** Context window of the on-device model as set up by AMC (tokens); the smallest supported one if unknown. */
+    fun loadLocalContextTokens(): Int {
+        val store = com.agent.mobile.local.LocalSetupStore(
+            context.getSharedPreferences(com.agent.mobile.local.LocalSetupStore.PREFS_NAME, Context.MODE_PRIVATE)
+        )
+        return store.load().ctx.takeIf { it > 0 } ?: com.agent.mobile.local.LocalModelCatalog.MIN_CTX
+    }
 
     private val prefs: SharedPreferences = prefsOverride ?: try {
         val masterKey = MasterKey.Builder(context)
@@ -55,6 +63,7 @@ class PreferenceManager(
         private const val KEY_LEGACY_EXEC_MODE = "key_exec_mode"
         private const val KEY_AUTH_TOKEN = "key_auth_token"
         private const val KEY_WHITELIST = "key_whitelist"
+        private const val KEY_PROMPT_TEMPLATES = "key_prompt_templates"
         private const val KEY_BLACKLIST = "key_blacklist"
         private const val KEY_STRICT_MODE = "key_strict_mode"
         private const val KEY_ACTIVE_SESSION_ID = "key_active_session_id"
@@ -246,6 +255,14 @@ class PreferenceManager(
         val raw = prefs.getString(KEY_WHITELIST, "") ?: ""
         return if (raw.isBlank()) emptyList() else raw.lines().map { it.trim() }.filter { it.isNotEmpty() }
     }
+
+    /** Prompts the user saved for the quick action bar. */
+    fun savePromptTemplates(templates: List<com.agent.mobile.data.model.PromptTemplate>) {
+        prefs.edit().putString(KEY_PROMPT_TEMPLATES, com.agent.mobile.data.model.PromptTemplate.toJson(templates).toString()).apply()
+    }
+
+    fun loadPromptTemplates(): List<com.agent.mobile.data.model.PromptTemplate> =
+        com.agent.mobile.data.model.PromptTemplate.parse(prefs.getString(KEY_PROMPT_TEMPLATES, null))
 
     fun saveBlacklist(patterns: List<String>) {
         prefs.edit().putString(KEY_BLACKLIST, patterns.joinToString("\n")).apply()

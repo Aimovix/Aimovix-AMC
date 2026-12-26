@@ -28,6 +28,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.withLock
 import java.util.UUID
 import java.util.concurrent.ConcurrentLinkedQueue
@@ -64,6 +65,9 @@ class AutonomousAgentEngine(
 
         /** Start of notes the app adds to the conversation as USER messages (not the user's own words). */
         const val AGENT_NOTE_PREFIX = "[AMC]"
+
+        /** Longest name a chat can get. */
+        const val MAX_TITLE_CHARS = 80
 
         /** Upper bound for unattended runs so a background job always finishes in time. */
         const val UNATTENDED_MAX_STEPS = 25
@@ -133,12 +137,29 @@ class AutonomousAgentEngine(
         private const val MAX_IMAGES_IN_CONTEXT = 3
         private const val IMAGE_CHAR_WEIGHT = 4_000
 
+        /** Largest conversation part of a request for cloud models, in characters. */
+        internal const val DEFAULT_CONTEXT_CHARS = 120_000
+        private const val MIN_CONTEXT_CHARS = 5_000
+        /** Room kept free in a local model's context for its answer (tokens) and for the pinned record (characters). */
+        private const val LOCAL_ANSWER_TOKENS = 1_024
+        private const val LOCAL_PINNED_CHARS = ContextCompactor.MAX_SUMMARY_CHARS + 500
+
+        /**
+         * Characters of conversation that fit into a local model's context of [ctxTokens] next to
+         * [fixedChars] of system prompt and tool schemas. Counted with 4 characters per token for the
+         * English fixed part and 3 for the conversation (code, paths, other languages).
+         */
+        internal fun localContextChars(ctxTokens: Int, fixedChars: Int): Int {
+            val free = ctxTokens - fixedChars / 4 - LOCAL_ANSWER_TOKENS
+            return (free * 3 - LOCAL_PINNED_CHARS).coerceIn(MIN_CONTEXT_CHARS, DEFAULT_CONTEXT_CHARS)
+        }
+
         private val UNTRUSTED_OUTPUT_TOOLS = setOf(
             AgentTools.EXECUTE_COMMAND, AgentTools.READ_FILE, AgentTools.WEB_FETCH, AgentTools.JOB_STATUS, AgentTools.JOB_STOP,
             AgentTools.WEB_SEARCH, AgentTools.SEARCH_HISTORY, AgentTools.DELEGATE_TASK
         ) + PhoneTools.UNTRUSTED_OUTPUT
         /** Output of the daemon for a plain `cd`. */
-        private val DIR_CHANGED = Regex("""Directory changed to: (\S+)""")
+        private val DIR_CHANGED = Regex("""Directory changed to: ([^\n]+)""")
 
         /** Shell commands whose output is downloaded (foreign) content. */
         private val GUARD_DOWNLOAD = Regex("""\b(curl|wget|lynx|w3m|aria2c|yt-dlp|git\s+clone)\b|https?://""", RegexOption.IGNORE_CASE)
@@ -477,6 +498,19 @@ class AutonomousAgentEngine(
         }
     }
 
+    /** Renames a chat. An empty name is ignored. */
+    fun renameSession(sessionId: String, title: String) {
+        val name = title.replace(Regex("\\s+"), " ").trim().take(MAX_TITLE_CHARS)
+        if (name.isEmpty()) return
+        _currentSession.update { if (it?.id == sessionId) it.copy(title = name) else it }
+        scope.launch { chatRepository?.renameSession(sessionId, name) }
+    }
+
+    fun setSessionPinned(sessionId: String, pinned: Boolean) {
+        _currentSession.update { if (it?.id == sessionId) it.copy(pinned = pinned) else it }
+        scope.launch { chatRepository?.setPinned(sessionId, pinned) }
+    }
+
     fun deleteSession(sessionId: String) {
         scope.launch {
             if (_currentSession.value?.id == sessionId) {
@@ -567,11 +601,49 @@ class AutonomousAgentEngine(
             _queuedInputs.value = steeringQueue.size
             return true
         }
+        launchTask(userMessage)
+        return true
+    }
 
+    /**
+     * True when [messageId] belongs to the latest answer and that answer can be produced again:
+     * nothing is running and it did not use tools. Repeating tool calls could do things twice.
+     */
+    fun canRegenerate(messageId: String): Boolean {
+        if (!_isInitialized.value || _isBusy.value || _isStopping.value) return false
+        val list = _messages.value
+        val request = regenerableRequestIndex(list)
+        return request >= 0 && list.indexOfFirst { it.id == messageId } > request
+    }
+
+    /** Replaces the latest answer by a new one to the same request. */
+    fun regenerateLastAnswer(): Boolean {
+        val list = _messages.value
+        if (list.isEmpty() || !canRegenerate(list.last().id)) return false
+        val request = regenerableRequestIndex(list)
+        launchTask(list[request], replaces = list.drop(request + 1).map { it.id })
+        return true
+    }
+
+    /** Index of the last user request when everything after it is a plain answer without tools, or -1. */
+    internal fun regenerableRequestIndex(list: List<ChatMessage>): Int {
+        val request = list.indexOfLast { isRealUserMessage(it) }
+        if (request < 0 || request == list.lastIndex) return -1
+        val usedTools = list.drop(request + 1).any {
+            it.role == MessageRole.TOOL || it.toolResult != null || it.toolCall != null || it.toolCalls.isNotEmpty()
+        }
+        return if (usedTools) -1 else request
+    }
+
+    /** Runs [userMessage] in the open chat. [replaces] are messages of an earlier answer that go away. */
+    private fun launchTask(userMessage: ChatMessage, replaces: List<String> = emptyList()) {
+        // Titles and reports name the request, not the content of an attached file.
+        val userPrompt = com.agent.mobile.entry.TextAttachments.split(userMessage.text).first
         val targetSession = _currentSession.value
         val executionSessionId = targetSession?.id ?: UUID.randomUUID().toString()
 
-        _messages.value = _messages.value + userMessage
+        val gone = replaces.toSet() + userMessage.id
+        _messages.update { list -> list.filterNot { it.id in gone } + userMessage }
         _isBusy.value = true
         _plan.value = emptyList()
         _currentStep.value = 0
@@ -581,12 +653,16 @@ class AutonomousAgentEngine(
         RunRegistry.register(
             RunRegistry.ActiveRun(state.runId, state.runTitle, RunMode.INTERACTIVE, RunTrigger.USER, executionSessionId, unattended = unattendedSettings() != null)
         ) { stopLocal() }
-        activeJob = scope.launch {
+        val job = scope.launch {
             try {
                 if (targetSession != null && (targetSession.title == "New chat" || targetSession.title.isBlank())) {
                     val generatedTitle = chatRepository?.generateConciseTitle(userPrompt) ?: "Chat"
                     _currentSession.value = targetSession.copy(title = generatedTitle)
                     chatRepository?.updateSessionTitle(executionSessionId, generatedTitle)
+                }
+                if (replaces.isNotEmpty()) {
+                    awaitPendingWrites()
+                    chatRepository?.deleteMessages(replaces)
                 }
                 chatRepository?.saveMessage(executionSessionId, userMessage)
                 checkpoint { it.started(state.runId, executionSessionId, state.runTitle) }
@@ -611,6 +687,8 @@ class AutonomousAgentEngine(
                 Log.e(TAG, "Agent loop error: ${e.message}", e)
                 recoverAbortedToolCalls(executionSessionId, "Agent loop error: ${e.localizedMessage}")
                 appendSystemMessage("⚠️ Agent loop error: ${e.localizedMessage}", executionSessionId)
+                // Without this the run looks interrupted and would start again after a restart.
+                checkpoint { it.finished(state.runId, com.agent.mobile.data.storage.db.entity.AgentRunEntity.STATUS_FAILED) }
             } finally {
                 RunRegistry.unregister(state.runId)
                 withContext(NonCancellable) {
@@ -621,7 +699,8 @@ class AutonomousAgentEngine(
                     try {
                         val sessionId = _currentSession.value?.id ?: executionSessionId
                         chatRepository?.getMessagesForSession(sessionId)?.firstOrNull()?.let { dbMessages ->
-                            _messages.value = dbMessages
+                            // A task started in the meantime owns the list; the database lags behind it.
+                            if (!_isBusy.value) _messages.value = dbMessages
                         }
                     } catch (e: Exception) {
                         Log.w(TAG, "Failed to re-sync messages from Room DB: ${e.message}")
@@ -629,7 +708,9 @@ class AutonomousAgentEngine(
                 }
             }
         }
-        return true
+        activeJob = job
+        // A job cancelled before its body started never reaches the finally block above.
+        job.invokeOnCompletion { RunRegistry.unregister(state.runId) }
     }
 
     /**
@@ -729,40 +810,40 @@ class AutonomousAgentEngine(
             unattended = unattendedSettings()
             parentRunId?.let { runId = "$it/sub-${runId.take(8)}" }
         }
+        // Reset before the run can be reached by a stop: a stop from here on always counts.
+        stoppedByUser = false
         RunRegistry.register(
             RunRegistry.ActiveRun(state.runId, title, mode, trigger, activeSessionId, unattended = state.unattended != null)
         ) { onPhoneControlStop(fromBrake = true) }
-        val turnText = if (resume != null) runApprovedCall(activeSessionId, resume, state, skipped) else prompt.trim()
-
-        val userMessage = ChatMessage(
-            role = MessageRole.USER,
-            text = turnText,
-            imageBase64 = imageBase64,
-            imageMimeType = imageMimeType
-        )
-        val turnStart = _messages.value.size
-        _messages.value = _messages.value + userMessage
         _isBusy.value = true
         _plan.value = emptyList()
         _currentStep.value = 0
         var success = true
-        stoppedByUser = false
+        /** Index of the first message after this turn's user message. */
+        var replyStart = _messages.value.size
         try {
+            var turnText = prompt.trim()
+            if (resume != null) {
+                turnText = "${resume.note} The user stopped the run while the approved action was working; its result is unknown."
+                runStoppable { turnText = runApprovedCall(activeSessionId, resume, state, skipped) }
+            }
+            val userMessage = ChatMessage(
+                role = MessageRole.USER,
+                text = turnText,
+                imageBase64 = imageBase64,
+                imageMimeType = imageMimeType
+            )
+            _messages.update { it + userMessage }
+            replyStart = _messages.value.size
             chatRepository?.saveMessage(activeSessionId, userMessage)
             val finished = withTimeoutOrNull(timeoutMs) {
-                // A child job, so the phone control Stop button can end the run without cancelling the caller.
-                coroutineScope {
-                    val loop = launch { runAgentLoop(activeSessionId, mode, skipped, state) }
-                    headlessLoopJob = loop
-                    loop.join()
-                }
+                runStoppable { runAgentLoop(activeSessionId, mode, skipped, state) }
                 true
             }
-            headlessLoopJob = null
             if (stoppedByUser) {
                 success = false
                 recoverAbortedToolCalls(activeSessionId, "Stopped by the user.")
-                appendSystemMessage("🛑 Stopped by the user (Stop button of phone control).", activeSessionId)
+                appendSystemMessage("🛑 Stopped by the user.", activeSessionId)
             } else if (finished == null) {
                 success = false
                 state.budgetExhausted = true
@@ -793,7 +874,7 @@ class AutonomousAgentEngine(
             _isBusy.value = false
         }
 
-        val turn = _messages.value.drop(turnStart + 1)
+        val turn = _messages.value.drop(replyStart)
         val finalReply = turn.lastOrNull {
             it.role == MessageRole.ASSISTANT && it.text.isNotBlank() && it.status != MessageStatus.ERROR &&
                 it.toolCalls.isEmpty() && it.toolCall == null
@@ -818,6 +899,24 @@ class AutonomousAgentEngine(
             unattended = state.unattended != null,
             stoppedByUser = stoppedByUser
         )
+    }
+
+    /**
+     * Runs [block] as a child job the emergency stop ([onPhoneControlStop]) can cancel without
+     * cancelling the caller. Does nothing when the user already stopped the run.
+     */
+    private suspend fun runStoppable(block: suspend () -> Unit) {
+        if (stoppedByUser) return
+        try {
+            coroutineScope {
+                val job = launch { block() }
+                headlessLoopJob = job
+                if (stoppedByUser) job.cancel()
+                job.join()
+            }
+        } finally {
+            headlessLoopJob = null
+        }
     }
 
     /**
@@ -859,7 +958,20 @@ class AutonomousAgentEngine(
                 "", mutableListOf(), RunMode.UNATTENDED, skipped, state
             )
         } catch (e: CancellationException) {
-            throw e
+            // A timeout inside the tool while this run is still active is a failed action, not a stop.
+            if (currentCoroutineContext().isActive) {
+                ToolResult(toolCallId = call.id, command = description, stderr = "Timed out: ${e.message ?: "no answer in time"}", exitCode = -1, isError = true)
+            } else {
+                // The action may have had an effect already: the log must show that it started.
+                withContext(NonCancellable) {
+                    val stopped = ToolResult(toolCallId = call.id, command = description, toolName = call.name, stderr = "Stopped while running.", exitCode = -1, isError = true)
+                    val duration = System.currentTimeMillis() - start
+                    recordAudit(sessionId, description, assessment.level.name, "Approved by the user (parked action), stopped while running", stopped, duration, approved = true)
+                    audit(state, sessionId, call.name, call, description, AuditDecision.APPROVED, "user:parked",
+                        "Approved by the user (parked action), stopped while running.", assessment.level.name, stopped, duration, assessment.redact)
+                }
+                throw e
+            }
         } catch (e: Exception) {
             ToolResult(toolCallId = call.id, command = description, stderr = e.localizedMessage ?: e.toString(), exitCode = -1, isError = true)
         }
@@ -876,13 +988,14 @@ class AutonomousAgentEngine(
         return "${resume.note} AMC ran it now (exit code ${raw.exitCode}${if (failed) ", failed" else ""}). Result:\n$guarded\n\nContinue the task."
     }
 
-    private fun drainSteeringQueue(sessionId: String): Boolean {
+    private fun drainSteeringQueue(sessionId: String, guard: InjectionGuard? = null): Boolean {
         var drained = false
         while (true) {
             val queued = steeringQueue.poll() ?: break
             // Re-stamp so DB ordering places it after the tool results that preceded it.
             val msg = queued.copy(timestamp = System.currentTimeMillis())
-            _messages.value = _messages.value + msg
+            _messages.update { it + msg }
+            observeAttachment(guard, msg)
             persistAsync { chatRepository?.saveMessage(sessionId, msg) }
             drained = true
         }
@@ -957,18 +1070,25 @@ class AutonomousAgentEngine(
      * untrusted content already in the conversation (earlier slots, a trigger's notification)
      * counts as read.
      */
-    private fun buildGuard(): InjectionGuard {
+    internal fun buildGuard(): InjectionGuard {
         val list = _messages.value.filter { it.role != MessageRole.SYSTEM }
         val root = taskRootIndex(list)
         val rootText = list.getOrNull(root)?.text.orEmpty()
         val trusted = rootText.substringBefore("[UNTRUSTED_OUTPUT_START]")
         val guard = InjectionGuard(trusted)
         if (rootText.contains("[UNTRUSTED_OUTPUT_START]")) guard.observeUntrusted("trigger", rootText.substringAfter("[UNTRUSTED_OUTPUT_START]"))
-        for (m in list) {
+        for ((i, m) in list.withIndex()) {
+            if (i != root) observeAttachment(guard, m)
             val result = m.toolResult ?: continue
             if (m.role == MessageRole.TOOL && isGuardSource(result.toolName, result.command)) guard.observeUntrusted(result.toolName, m.text)
         }
         return guard
+    }
+
+    /** A file attached to a user message is foreign content like any other file. */
+    private fun observeAttachment(guard: InjectionGuard?, m: ChatMessage) {
+        if (m.role != MessageRole.USER || !m.text.contains("[UNTRUSTED_OUTPUT_START]")) return
+        guard?.observeUntrusted("attached file", m.text.substringAfter("[UNTRUSTED_OUTPUT_START]"))
     }
 
     /**
@@ -1096,7 +1216,7 @@ class AutonomousAgentEngine(
     ) {
         var iterations = 0
         while (currentCoroutineContext().isActive) {
-            if (steerable) drainSteeringQueue(executionSessionId)
+            if (steerable) drainSteeringQueue(executionSessionId, state.guard)
             if (iterations >= stepLimit) {
                 state.budgetExhausted = true
                 appendSystemMessage(
@@ -1167,11 +1287,17 @@ class AutonomousAgentEngine(
      * new ones dropped, one model call without tools writes the summary (an extractive one when
      * that fails). The summary is stored in the session and appended to the pinned task.
      */
-    private suspend fun maybeCompact(sessionId: String, state: LoopState, history: List<ChatMessage>) {
+    private suspend fun maybeCompact(
+        sessionId: String,
+        state: LoopState,
+        history: List<ChatMessage>,
+        budget: Int = DEFAULT_CONTEXT_CHARS,
+        tight: Boolean = false
+    ) {
         val nonSystem = history.filter { it.role != MessageRole.SYSTEM }
         val root = taskRootIndex(nonSystem)
         if (root < 0) return
-        val window = prepareContextMessages(history)
+        val window = prepareContextMessages(history, maxCharBudget = budget, tight = tight)
         val dropped = ContextCompactor.uncoveredDropped(nonSystem, root, window, state.contextSummary)
         if (dropped.size < ContextCompactor.MIN_NEW_DROPPED) return
         val previous = state.contextSummary
@@ -1314,12 +1440,13 @@ class AutonomousAgentEngine(
         }
 
         val assistantMsgId = UUID.randomUUID().toString()
-        _messages.value = _messages.value + ChatMessage(
+        val placeholder = ChatMessage(
             id = assistantMsgId,
             role = MessageRole.ASSISTANT,
             text = "",
             status = MessageStatus.STREAMING
         )
+        _messages.update { it + placeholder }
 
         var streamCompleted = false
         var detectedTools: List<ToolCall> = emptyList()
@@ -1333,9 +1460,17 @@ class AutonomousAgentEngine(
             attemptOnProvider++
             try {
                 val history = _messages.value.filter { it.id != assistantMsgId }
-                if (attemptOnProvider == 1 && !isUsingFallback) maybeCompact(executionSessionId, state, history)
+                // A local model has a small context window that the server does not trim for us.
+                val tight = activeConfig.provider == ProviderType.LOCAL
+                val budget = if (tight) {
+                    localContextChars(
+                        preferenceManager?.loadLocalContextTokens() ?: com.agent.mobile.local.LocalModelCatalog.MIN_CTX,
+                        systemPrompt.length + AgentTools.openAiTools(excludedTools).toString().length
+                    )
+                } else DEFAULT_CONTEXT_CHARS
+                if (attemptOnProvider == 1 && !isUsingFallback) maybeCompact(executionSessionId, state, history, budget, tight)
                 val pinned = state.contextSummary?.let { ContextCompactor.pinnedBlock(it.text, _plan.value) }
-                val contextMessages = prepareContextMessages(history, pinned = pinned)
+                val contextMessages = prepareContextMessages(history, maxCharBudget = budget, pinned = pinned, tight = tight)
                 llmClient.streamRequest(
                     config = activeConfig,
                     systemPrompt = systemPrompt,
@@ -1400,6 +1535,7 @@ class AutonomousAgentEngine(
                         executionSessionId
                     )
                     textBuilder.clear()
+                    updateMessageText(assistantMsgId, "", MessageStatus.STREAMING)
                     errorEvent = null
                     continue
                 }
@@ -1411,6 +1547,7 @@ class AutonomousAgentEngine(
                     attemptOnProvider = 0
                     activeConfig = primaryConfig
                     textBuilder.clear()
+                    updateMessageText(assistantMsgId, "", MessageStatus.STREAMING)
                     errorEvent = null
                     continue
                 }
@@ -1441,7 +1578,7 @@ class AutonomousAgentEngine(
                         "assumption). If the task is complete or cannot be completed, call finish_task with the summary and the status.",
                     status = MessageStatus.COMPLETED
                 )
-                _messages.value = _messages.value + nudge
+                _messages.update { it + nudge }
                 chatRepository?.saveMessage(executionSessionId, nudge)
                 return StepOutcome.CONTINUE
             }
@@ -1454,7 +1591,7 @@ class AutonomousAgentEngine(
                         "where it stopped; if you were about to act, call the tool now.",
                     status = MessageStatus.COMPLETED
                 )
-                _messages.value = _messages.value + note
+                _messages.update { it + note }
                 chatRepository?.saveMessage(executionSessionId, note)
                 return StepOutcome.CONTINUE
             }
@@ -1512,7 +1649,7 @@ class AutonomousAgentEngine(
         }
 
         for (vision in pendingVisionObservations) {
-            _messages.value = _messages.value + vision
+            _messages.update { it + vision }
             chatRepository?.saveMessage(executionSessionId, vision)
         }
         _messages.value.firstOrNull { it.id == assistantMsgId }?.let { chatRepository?.saveMessage(executionSessionId, it) }
@@ -1520,7 +1657,7 @@ class AutonomousAgentEngine(
             // finish_task: its summary closes the turn as a normal final reply.
             pendingFinal = null
             val msg = final.copy(timestamp = System.currentTimeMillis())
-            _messages.value = _messages.value + msg
+            _messages.update { it + msg }
             chatRepository?.saveMessage(executionSessionId, msg)
         }
 
@@ -1840,7 +1977,7 @@ class AutonomousAgentEngine(
                 toolResult = toolMsg.toolResult?.let { it.copy(stderr = (it.stderr + "\n\n" + progressHint).trim()) }
             )
         } else toolMsg
-        _messages.value = _messages.value + finalToolMsg
+        _messages.update { it + finalToolMsg }
         chatRepository?.saveMessage(sessionId, finalToolMsg)
         if (state.noProgress >= NO_PROGRESS_STOP) {
             appendSystemMessage(
@@ -2110,6 +2247,10 @@ class AutonomousAgentEngine(
                 val old = a["old_text"].orEmpty()
                 val new = a["new_text"].orEmpty()
                 val text = bridgeClient.readFile(path, timeoutMs = 20_000L)
+                // The bridge replaces bytes that are not UTF-8; writing the text back would destroy them.
+                if (text.contains('\uFFFD')) {
+                    return fail("$path is not a plain UTF-8 text file. Nothing was changed, because editing it as text would damage it. Use a command (e.g. sed -i, or iconv first) instead.")
+                }
                 when (val count = FileWindow.occurrences(text, old)) {
                     0 -> fail("old_text was not found in $path. Nothing was changed. Read the file (read_file with offset) and copy the exact text, including whitespace.")
                     1 -> {
@@ -2508,6 +2649,8 @@ class AutonomousAgentEngine(
                     )
                 )
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.w(TAG, "Termux vision: could not read photo: ${e.message}")
         }
@@ -2538,7 +2681,7 @@ class AutonomousAgentEngine(
             toolResult = result,
             status = if (isError) MessageStatus.ERROR else MessageStatus.COMPLETED
         )
-        _messages.value = _messages.value + msg
+        _messages.update { it + msg }
         persistAsync { chatRepository?.saveMessage(sessionId, msg) }
         return result
     }
@@ -2643,11 +2786,14 @@ class AutonomousAgentEngine(
     internal fun prepareContextMessages(
         allMessages: List<ChatMessage>,
         maxMessages: Int = 40,
-        maxCharBudget: Int = 120_000,
+        maxCharBudget: Int = DEFAULT_CONTEXT_CHARS,
         /** Summary of dropped steps and the current plan, appended to the pinned task (#4). */
-        pinned: String? = null
+        pinned: String? = null,
+        /** Small context (local model): a single long message is cut too, so the budget really holds. */
+        tight: Boolean = false
     ): List<ChatMessage> {
         val nonSystem = repairToolPairs(allMessages.filter { it.role != MessageRole.SYSTEM })
+            .let { all -> if (tight) all.map { clipMessage(it, maxCharBudget / 3) } else all }
         if (nonSystem.isEmpty()) return emptyList()
 
         // The request the current work serves. Continuation notes, screenshots, steering messages and
@@ -2674,7 +2820,8 @@ class AutonomousAgentEngine(
         }
 
         fun weight(m: ChatMessage): Int =
-            m.text.length + (m.toolResult?.stdout?.length ?: 0) + (m.toolResult?.stderr?.length ?: 0) +
+            // Tool results are sent as stdout and stderr; their text is a copy of the same output.
+            (if (tight && m.toolResult != null) 0 else m.text.length) + (m.toolResult?.stdout?.length ?: 0) + (m.toolResult?.stderr?.length ?: 0) +
                 m.toolCalls.sumOf { tc -> tc.arguments.values.sumOf { it.length } } +
                 (if (m.imageBase64 != null) IMAGE_CHAR_WEIGHT else 0)
 
@@ -2734,6 +2881,14 @@ class AutonomousAgentEngine(
                 toolResult = result?.copy(stdout = if (result.stdout.isEmpty()) "" else masked)
             )
         }
+    }
+
+    /** Cuts the middle out of a message that alone would take more than [maxChars]. */
+    private fun clipMessage(m: ChatMessage, maxChars: Int): ChatMessage {
+        fun clip(text: String) = compactToolOutput(text, maxChars, headChars = maxChars * 3 / 5, tailChars = maxChars / 4)
+        val result = m.toolResult
+        return if (m.text.length <= maxChars && (result == null || result.stdout.length + result.stderr.length <= maxChars)) m
+        else m.copy(text = clip(m.text), toolResult = result?.copy(stdout = clip(result.stdout), stderr = clip(result.stderr)))
     }
 
     private fun trimToUserStart(window: MutableList<ChatMessage>) {
@@ -2990,14 +3145,16 @@ class AutonomousAgentEngine(
             if (artifact.type == ArtifactType.IMAGE) {
                 val base64 = bridgeClient.readFileBase64(artifact.path)
                 val updated = artifact.copy(base64Data = base64)
-                _artifacts.value = _artifacts.value.map { if (it.path == artifact.path) updated else it }
+                _artifacts.update { list -> list.map { if (it.path == artifact.path) updated else it } }
                 base64
             } else {
                 val text = bridgeClient.readFile(artifact.path)
                 val updated = artifact.copy(content = text)
-                _artifacts.value = _artifacts.value.map { if (it.path == artifact.path) updated else it }
+                _artifacts.update { list -> list.map { if (it.path == artifact.path) updated else it } }
                 text
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.w(TAG, "Failed to load artifact content: ${e.message}")
             artifact.content ?: artifact.base64Data ?: ""
@@ -3005,20 +3162,19 @@ class AutonomousAgentEngine(
     }
 
     private fun appendArtifact(item: ArtifactItem) {
-        val existingIndex = _artifacts.value.indexOfFirst { it.path == item.path }
-        _artifacts.value = if (existingIndex >= 0) {
-            _artifacts.value.mapIndexed { idx, existing -> if (idx == existingIndex) item else existing }
-        } else {
-            _artifacts.value + item
+        _artifacts.update { list ->
+            if (list.any { it.path == item.path }) list.map { if (it.path == item.path) item else it } else list + item
         }
     }
 
     private fun recordMetrics(promptTokens: Int, completionTokens: Int, costUsd: Double, sessionId: String? = null) {
-        _metrics.value = _metrics.value.copy(
-            promptTokens = _metrics.value.promptTokens + promptTokens,
-            completionTokens = _metrics.value.completionTokens + completionTokens,
-            estimatedCostUsd = _metrics.value.estimatedCostUsd + costUsd
-        )
+        _metrics.update {
+            it.copy(
+                promptTokens = it.promptTokens + promptTokens,
+                completionTokens = it.completionTokens + completionTokens,
+                estimatedCostUsd = it.estimatedCostUsd + costUsd
+            )
+        }
         val targetId = sessionId ?: _currentSession.value?.id
         if (targetId != null) {
             scope.launch { chatRepository?.addMetrics(targetId, promptTokens, completionTokens, costUsd) }
@@ -3107,7 +3263,7 @@ class AutonomousAgentEngine(
                     ),
                     status = MessageStatus.ERROR
                 )
-                _messages.value = _messages.value + abortedMsg
+                _messages.update { it + abortedMsg }
                 persistAsync { chatRepository?.saveMessage(executionSessionId, abortedMsg) }
             }
         }
@@ -3118,7 +3274,8 @@ class AutonomousAgentEngine(
     // -------------------------------------------------------------------------------------------
 
     private fun updateMessage(messageId: String, transform: (ChatMessage) -> ChatMessage) {
-        _messages.value = _messages.value.map { if (it.id == messageId) transform(it) else it }
+        // Atomic: terminal output arrives on the WebSocket thread while the loop appends messages.
+        _messages.update { list -> list.map { if (it.id == messageId) transform(it) else it } }
     }
 
     private fun updateMessageToolCalls(messageId: String, toolCalls: List<ToolCall>, status: MessageStatus) =
@@ -3157,7 +3314,7 @@ class AutonomousAgentEngine(
 
     private fun appendSystemMessage(text: String, sessionId: String? = null) {
         val sysMsg = ChatMessage(role = MessageRole.SYSTEM, text = text, status = MessageStatus.COMPLETED)
-        _messages.value = _messages.value + sysMsg
+        _messages.update { it + sysMsg }
         val targetId = sessionId ?: _currentSession.value?.id
         if (targetId != null) {
             persistAsync { chatRepository?.saveMessage(targetId, sysMsg) }

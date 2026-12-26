@@ -63,8 +63,10 @@ fun StreamingTerminalCard(
         toolResult != null -> toolResult.stdout.ifEmpty { toolResult.stderr }
         else -> ""
     }
-    val running = toolResult == null
-    val failed = toolResult != null && (toolResult.isError || toolResult.exitCode != 0)
+    // Without a result the call either runs or was interrupted (stopped, app closed).
+    val interrupted = toolResult == null && status == MessageStatus.ERROR
+    val running = toolResult == null && !interrupted
+    val failed = interrupted || (toolResult != null && (toolResult.isError || toolResult.exitCode != 0))
 
     // Null means "follow the default"; a tap stores the choice.
     var userChoice by remember { mutableStateOf<Boolean?>(null) }
@@ -149,7 +151,7 @@ fun StreamingTerminalCard(
                     Surface(shape = MaterialTheme.shapes.extraSmall, color = TerminalBg, modifier = Modifier.fillMaxWidth()) {
                         SelectionContainer {
                             Text(
-                                text = output.ifEmpty { if (running) "Waiting for output…" else "No output." },
+                                text = output.ifEmpty { if (running) "Waiting for output…" else if (interrupted) "Interrupted, no result." else "No output." },
                                 style = CodeStyle,
                                 color = if (output.isEmpty()) TextMuted else TerminalText,
                                 modifier = Modifier

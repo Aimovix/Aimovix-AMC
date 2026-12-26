@@ -23,17 +23,17 @@ Hintergrundjobs, Unbeaufsichtigt-Modus mit Laufbericht, manipulationssicheres Au
 | Antworten als formatiertes Markdown (Überschriften, Listen, fett/kursiv, Links) | alle | fehlt (reiner Text) | hoch | mittel | ✅ E1 |
 | Codeblöcke mit eigenem Kopier-Knopf | alle | fehlt | hoch | niedrig | ✅ E1 |
 | Nachricht bearbeiten und neu senden | ChatGPT, Claude, Gemini | teilweise (nur unverändert erneut senden) | mittel | niedrig | ✅ E5 |
-| Antwort neu erzeugen | alle | teilweise (über „erneut senden") | mittel | mittel | – |
+| Antwort neu erzeugen | alle | teilweise (über „erneut senden") | mittel | mittel | ✅ Dezember 2026 |
 | Verzweigte Unterhaltungen (Varianten wechseln) | ChatGPT, Claude | fehlt | niedrig | hoch | – |
 | Folgefragen-Vorschläge | Gemini | teilweise (nur leerer Chat) | niedrig | mittel | – |
 | Sitzungen suchen, exportieren, löschen | alle | vorhanden | – | – | – |
-| Sitzungen anheften / umbenennen | alle | fehlt | mittel | mittel | – |
+| Sitzungen anheften / umbenennen | alle | fehlt | mittel | mittel | ✅ Dezember 2026 |
 | **Eingabe** | | | | | |
 | Spracheingabe | alle | vorhanden | – | – | – |
 | Bilder anhängen | alle | vorhanden | – | – | – |
-| Dateien (PDF, Text) anhängen | alle | teilweise (über Termux-Pfade) | mittel | mittel | – |
+| Dateien (PDF, Text) anhängen | alle | teilweise (über Termux-Pfade) | mittel | mittel | teilweise: Textdateien ✅ Dezember 2026, PDF offen |
 | Vorlesen von Antworten | Gemini, ChatGPT | fehlt | mittel | niedrig | ✅ E4 |
-| Gespeicherte Prompt-Vorlagen | ChatGPT (GPTs), Claude (Projekte) | teilweise (Schnellaktionen, Skills) | mittel | mittel | – |
+| Gespeicherte Prompt-Vorlagen | ChatGPT (GPTs), Claude (Projekte) | teilweise (Schnellaktionen, Skills) | mittel | mittel | ✅ Dezember 2026 |
 | **Android-Integration** | | | | | |
 | „Teilen an …" aus anderen Apps (Text, Links, Bilder) | Gemini, ChatGPT | fehlt | hoch | niedrig | ✅ E2 |
 | App-Shortcuts (Langdruck auf das Symbol) | Gemini, ChatGPT | fehlt | mittel | niedrig | ✅ E3 |
@@ -65,5 +65,12 @@ Hintergrundjobs, Unbeaufsichtigt-Modus mit Laufbericht, manipulationssicheres Au
 - **E5 Bearbeiten und neu senden:** häufigste Korrektur im Chat, kleiner Aufwand.
 - **E6 Lauf-Übersicht:** passt zum Ziel „lange, unbeaufsichtigte Läufe": was läuft, was lief, mit Stopp und Bericht.
 
-Nicht umgesetzt (Aufwand zu hoch oder Nutzen zu klein für diese Runde): Verzweigungen, Widget, Assist-Geste,
+Nicht umgesetzt (Aufwand zu hoch oder Nutzen zu klein für die Runde im November): Verzweigungen, Widget, Assist-Geste,
 Wissensbasis, Datei-Anhänge außerhalb von Termux, Anheften/Umbenennen – siehe Liste für die nächste Sitzung im Worklog.
+
+## Nachtrag Dezember 2026
+
+Aus der Liste umgesetzt: Antwort neu erzeugen, Anheften/Umbenennen, eigene Prompt-Vorlagen, Textdateien anhängen.
+Dazu kamen Funktionen, die in der Tabelle fehlten: KI-Schlüssel in der Einrichtung mit Test, Suchtreffer öffnen,
+Einstellungen sichern/wiederherstellen, Update-Prüfung auf Wunsch und Problem melden (Feature 32 in PROJECT.md).
+Weiter offen: PDF-Anhänge, Widget, Verzweigungen, Assist-Geste, Wissensbasis.

@@ -84,4 +84,21 @@ class BridgeContinuityTest {
         assertTrue(status.getJSONObject("job").getString("new_output").contains("server ready"))
         assertFalse(client.jobAction("job_status", mapOf("job_id" to "nope")).optBoolean("ok"))
     }
+
+    /** An error answer ends the waiting request at once instead of after its timeout. */
+    @Test
+    fun anErrorAnswerEndsAJobRequestImmediately() = runBlocking {
+        daemon.rejectJobs = "The daemon is shutting down."
+        val started = System.currentTimeMillis()
+        val outcome = runCatching { client.jobAction("job_list", timeoutMs = 10_000L) }
+        assertTrue("Answered after ${System.currentTimeMillis() - started} ms", System.currentTimeMillis() - started < 5_000)
+        val shown = outcome.fold({ it.toString() }, { it.message.orEmpty() })
+        assertTrue(shown, shown.contains("shutting down"))
+    }
+
+    @Test
+    fun aWorkingFolderWithSpacesIsKept() = runBlocking {
+        client.executeCommand("cd /home/My Files")
+        assertEquals("/home/My Files", client.workingDirectory)
+    }
 }

@@ -65,4 +65,32 @@ class WebFetcherTest {
         assertEquals("http://127.0.0.1:8765", WebFetcher.upgradeUrl("http://127.0.0.1:8765"))
         assertEquals("https://example.com", WebFetcher.upgradeUrl("https://example.com"))
     }
+
+    /** `<header>` starts like `<head>`; its content (often the page's headline) must not be cut out. */
+    @Test
+    fun headerElementsAreNotDroppedWithTheHead() {
+        val text = WebFetcher.htmlToText(
+            "<html><head><title>x</title></head><body><header><h1>Breaking news</h1></header><p>Story</p>" +
+                "<header>Second</header></body></html>"
+        )
+        assertTrue(text, text.contains("Breaking news"))
+        assertTrue(text, text.contains("Story"))
+        assertTrue(text, text.contains("Second"))
+    }
+
+    @Test
+    fun entitiesAreDecodedOnce() {
+        assertEquals("It's 5 € – ä", HtmlEntities.decode("It&#x27;s 5 &euro; &ndash; &auml;"))
+        assertEquals("An escaped entity stays readable", "&lt;b>", HtmlEntities.decode("&amp;lt;b&gt;"))
+        assertEquals("&unknown; &#0; &#x110000;", HtmlEntities.decode("&unknown; &#0; &#x110000;"))
+        assertEquals("😀", HtmlEntities.decode("&#x1F600;"))
+    }
+
+    @Test
+    fun theCharsetNamedInThePageIsUsed() = runTest {
+        val page = "<html><head><meta charset=\"iso-8859-1\"></head><body>Grüße</body></html>"
+        val body = okio.Buffer().write(page.toByteArray(Charsets.ISO_8859_1))
+        server.enqueue(MockResponse().setHeader("Content-Type", "text/html").setBody(body))
+        assertTrue(WebFetcher().fetch(server.url("/old").toString()).text.contains("Grüße"))
+    }
 }

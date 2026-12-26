@@ -15,4 +15,12 @@
     <string name="phone_control_approval_channel_description">AMC fragt vor heiklen Aktionen</string>
     <string name="notification_access_label">AMC-Benachrichtigungen für den Agenten</string>
     <string name="screen_capture_notification_title">AMC kann Screenshots machen, solange es dein Handy bedient</string>
+
+    <!-- Wege in die App (Teilen, Startbildschirm-Kurzbefehle, Schnelleinstellungs-Kachel) -->
+    <string name="share_to_amc">AMC fragen</string>
+    <string name="shortcut_new_task_short">Neue Aufgabe</string>
+    <string name="shortcut_new_task_long">Neue AMC-Aufgabe starten</string>
+    <string name="shortcut_stop_all_short">Agenten stoppen</string>
+    <string name="shortcut_stop_all_long">Alle AMC-Agenten stoppen</string>
+    <string name="tile_stop_agents">AMC-Agenten stoppen</string>
 </resources>

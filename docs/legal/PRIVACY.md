@@ -23,17 +23,18 @@ The developers do not receive any of your data: AMC has no servers of its own. F
 
 Phone control does not store screen contents, screenshots or notifications by itself. They become part of the chat (and, shortened, of the audit log) only when a tool returns them to the agent. Password fields are never read, and typed passwords are not stored in the chat or audit log. One-time codes in notifications are hidden before the agent sees them.
 
-Android app backups are disabled for AMC (`allowBackup=false`). AMC contains no analytics, crash reporting, advertising or tracking SDKs.
+Android app backups are disabled for AMC (`allowBackup=false`). *Settings → Backup* writes models, limits, prompts, persona, memory and blocked commands to a file you choose; it is not encrypted and contains no API keys or tokens. AMC contains no analytics, crash reporting, advertising or tracking SDKs.
 
 ## 3. Data sent to third parties
 
-- **AI provider you configure** (e.g. Google Gemini, OpenAI, Anthropic, Groq, OpenRouter): your messages, attached images, the agent's memory, the system prompt and the output of tools the agent runs. Tool output can contain file contents and, if the agent reads them with your confirmation, messages, contacts, call logs, photos or your location. With **Phone control** it can also contain the text of the screen, screenshots and notifications. Processing is governed by the provider's terms and privacy policy and may take place outside the EU/EEA. Using a **local model** keeps this data on your device.
+- **AI provider you configure** (e.g. Google Gemini, OpenAI, Anthropic, Groq, OpenRouter): your messages, attached images and files, the agent's memory, the system prompt and the output of tools the agent runs. Tool output can contain file contents and, if the agent reads them with your confirmation, messages, contacts, call logs, photos or your location. With **Phone control** it can also contain the text of the screen, screenshots and notifications. Processing is governed by the provider's terms and privacy policy and may take place outside the EU/EEA. Using a **local model** keeps this data on your device. When you tap *Test* or *Save and test*, AMC asks the provider which models your key may use and sends one very short test message.
 - **Websites** the agent opens with `web_fetch` or `curl` receive ordinary requests from your phone, including your IP address.
+- **GitHub** receives a request with your IP address only when you tap *Check for updates*. *Report a problem* opens a GitHub page with the AMC and Android version filled in; you decide whether to send it.
 - **DuckDuckGo** receives the search terms of the `web_search` tool and your IP address.
 - **Apps you let the agent operate** receive taps and typed text as if you entered them. Replies sent through notifications go to the app that showed the notification.
 - **Telegram** (only if you enable the Telegram channel): messages you send to your bot, the agent's replies, approval requests and files the agent sends you are transmitted through Telegram's servers and processed under Telegram's privacy policy, possibly outside the EU/EEA. Only Telegram accounts you pair with a one-time code can talk to the agent.
 - **Text-to-speech engine** (only when you use *Read aloud*): the reply's text goes to the speech engine installed on your phone; depending on that engine it may be processed by its provider.
-- **Shared content**: text, links or images you share to AMC from other apps only fill the chat input; they reach your AI provider only when you send them.
+- **Shared content**: text, links, images or text files you share to AMC from other apps only fill the chat input; they reach your AI provider only when you send them.
 - **Termux bridge**: runs only on your phone (`127.0.0.1`) and requires a token. No data leaves the device through it.
 
 ## 4. Other people's data
