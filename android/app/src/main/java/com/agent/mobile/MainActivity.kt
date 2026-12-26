@@ -196,16 +196,12 @@ class MainActivity : ComponentActivity() {
         // A share or shortcut that started the app (not again after rotation).
         if (savedInstanceState == null) viewModel.handleEntry(intent)
 
-        // Request notification permission on Android 13+
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
-            if (checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-                requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 101)
-            }
-        }
-
         val legalAlreadyAccepted = preferenceManager.loadAcceptedLegalVersion() >= LegalTexts.VERSION
-        // Start the foreground service only after the user accepted the terms.
-        if (legalAlreadyAccepted) AgentForegroundService.start(this)
+        // Start the foreground service and ask for permissions only after the user accepted the terms.
+        if (legalAlreadyAccepted) {
+            requestNotificationPermission()
+            AgentForegroundService.start(this)
+        }
 
         setContent {
             AutonomousAgentTheme {
@@ -215,6 +211,7 @@ class MainActivity : ComponentActivity() {
                         onAccept = {
                             preferenceManager.saveAcceptedLegalVersion(LegalTexts.VERSION)
                             legalAccepted = true
+                            requestNotificationPermission()
                             AgentForegroundService.start(this@MainActivity)
                         },
                         onDecline = { finish() }
@@ -368,6 +365,18 @@ class MainActivity : ComponentActivity() {
                                         currentToken = newToken
                                         preferenceManager.saveAuthToken(newToken)
                                         bridgeClient.connect(newToken)
+                                    },
+                                    aiModelStep = { openUrl ->
+                                        val modelConfig by agentEngine.modelConfig.collectAsState()
+                                        val providerCheck = remember { com.agent.mobile.data.network.ProviderCheck() }
+                                        com.agent.mobile.ui.setup.AiModelCard(
+                                            config = modelConfig,
+                                            loadProfile = { preferenceManager.loadProviderProfile(it) },
+                                            onSave = { agentEngine.setModelConfig(it) },
+                                            check = { providerCheck.check(it) },
+                                            onOpenUrl = openUrl,
+                                            onOpenSettings = { selectedTab = 3 }
+                                        )
                                     }
                                 )
                                 3 -> SettingsScreen(
@@ -402,6 +411,14 @@ class MainActivity : ComponentActivity() {
                 }
                 }
             }
+        }
+    }
+
+    /** Android 13+: needed for results and approval requests of background runs. */
+    private fun requestNotificationPermission() {
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.TIRAMISU) return
+        if (checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 101)
         }
     }
 

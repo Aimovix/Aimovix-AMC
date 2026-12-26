@@ -31,6 +31,8 @@ import androidx.compose.ui.unit.sp
 import com.agent.mobile.agent.AutonomousAgentEngine
 import com.agent.mobile.data.model.ModelConfig
 import com.agent.mobile.data.model.ProviderType
+import com.agent.mobile.data.network.ProviderCheck
+import com.agent.mobile.data.network.ProviderKeys
 import com.agent.mobile.data.network.TermuxBridgeClient
 import com.agent.mobile.data.repository.ChatRepository
 import com.agent.mobile.data.storage.PreferenceManager
@@ -39,7 +41,10 @@ import com.agent.mobile.ui.settings.components.AutonomyCard
 import com.agent.mobile.ui.settings.components.PolicySimulatorCard
 import com.agent.mobile.ui.settings.components.CronSyncCard
 import com.agent.mobile.ui.settings.components.SecurityCockpitCard
+import com.agent.mobile.ui.setup.ProviderCheckStatus
+import com.agent.mobile.ui.setup.shouldSave
 import com.agent.mobile.ui.theme.*
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -73,8 +78,56 @@ fun SettingsScreen(
     val scrollState = rememberScrollState()
     val schedulerManager = remember { SchedulerManager(context) }
 
+    val coroutineScope = rememberCoroutineScope()
+    val providerCheck = remember { ProviderCheck() }
+    var testing by remember { mutableStateOf(false) }
+    var checkResult by remember { mutableStateOf<ProviderCheck.Result?>(null) }
+
+    /** Everything entered above as one configuration. */
+    fun editedConfig() = ModelConfig(
+        provider = selectedProvider,
+        modelName = modelName.trim().ifEmpty { selectedProvider.defaultModel },
+        apiKey = ProviderKeys.clean(apiKey),
+        baseUrl = baseUrl.trim().ifEmpty { selectedProvider.defaultBaseUrl },
+        fallbackProvider = if (showFallbackSection) fallbackProvider else null,
+        fallbackModelName = if (showFallbackSection) fallbackModelName.trim() else "",
+        fallbackApiKey = if (showFallbackSection) ProviderKeys.clean(fallbackApiKey) else "",
+        fallbackBaseUrl = if (showFallbackSection) fallbackBaseUrl.trim() else ""
+    )
+
+    fun save(config: ModelConfig) {
+        agentEngine.setModelConfig(config)
+        preferenceManager.saveModelConfig(config)
+        config.fallbackProvider?.let { fallback ->
+            preferenceManager.saveProviderProfile(
+                fallback,
+                config.fallbackApiKey,
+                config.fallbackBaseUrl.ifEmpty { fallback.defaultBaseUrl },
+                config.fallbackModelName.ifEmpty { fallback.defaultModel }
+            )
+        }
+    }
+
+    fun saveAndTest() {
+        if (testing) return
+        testing = true
+        checkResult = null
+        focusManager.clearFocus()
+        val config = editedConfig()
+        coroutineScope.launch {
+            try {
+                val outcome = providerCheck.check(config)
+                if (shouldSave(outcome.outcome)) save(config)
+                checkResult = outcome
+            } finally {
+                testing = false
+            }
+        }
+    }
+
     val switchPrimaryProvider = { target: ProviderType ->
         if (selectedProvider != target) {
+            checkResult = null
             preferenceManager.saveProviderProfile(selectedProvider, apiKey.trim(), baseUrl.trim(), modelName.trim())
             selectedProvider = target
             val profile = preferenceManager.loadProviderProfile(target)
@@ -240,7 +293,7 @@ fun SettingsScreen(
                     // Suggested Model Quick-Select Chips
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
-                            text = "Suggested models:",
+                            text = if (checkResult?.models.isNullOrEmpty()) "Suggested models:" else "Models your key can use:",
                             style = MaterialTheme.typography.labelSmall.copy(color = TextMuted)
                         )
                         Row(
@@ -249,7 +302,9 @@ fun SettingsScreen(
                                 .horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            selectedProvider.suggestedModels.forEach { suggestion ->
+                            // After a test: what this key may really use, instead of the built-in list.
+                            val offered = checkResult?.models.orEmpty().take(60).ifEmpty { selectedProvider.suggestedModels }
+                            offered.forEach { suggestion ->
                                 val isChosen = modelName.trim().equals(suggestion, ignoreCase = true)
                                 FilterChip(
                                     selected = isChosen,
@@ -325,7 +380,10 @@ fun SettingsScreen(
                                         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                                         val clip = clipboard.primaryClip?.getItemAt(0)?.text?.toString()?.trim() ?: ""
                                         if (clip.isNotEmpty()) {
-                                            apiKey = clip
+                                            val cleaned = ProviderKeys.clean(clip)
+                                            // A key of another provider switches to that provider.
+                                            ProviderKeys.detect(cleaned)?.let { switchPrimaryProvider(it) }
+                                            apiKey = cleaned
                                             Toast.makeText(context, "API key pasted", Toast.LENGTH_SHORT).show()
                                         }
                                     }) {
@@ -343,6 +401,26 @@ fun SettingsScreen(
                             )
                         )
                     }
+
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ProviderKeys.keyPageUrl(selectedProvider)?.let { url ->
+                            OutlinedButton(
+                                onClick = { openWebPage(context, url) },
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                                shape = MaterialTheme.shapes.medium,
+                                border = BorderStroke(1.dp, BorderLight),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = TextWhite)
+                            ) { Text("Get a key", style = MaterialTheme.typography.labelLarge) }
+                        }
+                        Button(
+                            onClick = { saveAndTest() },
+                            enabled = !testing,
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                            shape = MaterialTheme.shapes.medium,
+                            colors = ButtonDefaults.buttonColors(containerColor = AccentPrimary, contentColor = Color.Black)
+                        ) { Text(if (testing) "Testing…" else "Save and test", style = MaterialTheme.typography.labelLarge) }
+                    }
+                    ProviderCheckStatus(testing = testing, result = checkResult)
 
                     // Advanced Base URL Accordion
                     Surface(
@@ -645,29 +723,10 @@ fun SettingsScreen(
             // Section 7: Save Button
             Button(
                 onClick = {
-                    val finalModel = modelName.trim().ifEmpty { selectedProvider.defaultModel }
-                    val newConfig = ModelConfig(
-                        provider = selectedProvider,
-                        modelName = finalModel,
-                        apiKey = apiKey.trim(),
-                        baseUrl = baseUrl.trim().ifEmpty { selectedProvider.defaultBaseUrl },
-                        fallbackProvider = if (showFallbackSection) fallbackProvider else null,
-                        fallbackModelName = if (showFallbackSection) fallbackModelName.trim() else "",
-                        fallbackApiKey = if (showFallbackSection) fallbackApiKey.trim() else "",
-                        fallbackBaseUrl = if (showFallbackSection) fallbackBaseUrl.trim() else ""
-                    )
-                    agentEngine.setModelConfig(newConfig)
-                    preferenceManager.saveModelConfig(newConfig)
-                    if (showFallbackSection && fallbackProvider != null) {
-                        preferenceManager.saveProviderProfile(
-                            fallbackProvider!!,
-                            fallbackApiKey.trim(),
-                            fallbackBaseUrl.trim().ifEmpty { fallbackProvider!!.defaultBaseUrl },
-                            fallbackModelName.trim().ifEmpty { fallbackProvider!!.defaultModel }
-                        )
-                    }
+                    val config = editedConfig()
+                    save(config)
                     focusManager.clearFocus()
-                    Toast.makeText(context, "Saved: ${selectedProvider.displayName} (${finalModel})", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(context, "Saved: ${config.provider.displayName} (${config.modelName})", Toast.LENGTH_SHORT).show()
                 },
                 modifier = Modifier
                     .fillMaxWidth()
@@ -687,5 +746,17 @@ fun SettingsScreen(
                 )
             }
         }
+    }
+}
+
+/** Opens [url] in the browser; a phone without one shows the address instead. */
+internal fun openWebPage(context: Context, url: String) {
+    try {
+        context.startActivity(
+            android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url))
+                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
+    } catch (e: android.content.ActivityNotFoundException) {
+        Toast.makeText(context, "No browser found. Open $url", Toast.LENGTH_LONG).show()
     }
 }

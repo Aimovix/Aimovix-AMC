@@ -54,9 +54,11 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.agent.mobile.agent.AutonomousAgentEngine
 import com.agent.mobile.data.model.*
+import com.agent.mobile.data.network.ProviderKeys
 import com.agent.mobile.data.network.TermuxBridgeClient
 import com.agent.mobile.ui.chat.components.AgentProgressPanel
 import com.agent.mobile.ui.chat.components.ConnectionBanner
+import com.agent.mobile.ui.chat.components.MissingKeyBanner
 import com.agent.mobile.ui.chat.components.ArtifactViewerDialog
 import com.agent.mobile.ui.chat.components.MessageBubble
 import com.agent.mobile.entry.ChatDraft
@@ -98,6 +100,7 @@ fun ChatScreen(
     val securityPreset by agentEngine.securityPreset.collectAsState()
     var presetMenuExpanded by remember { mutableStateOf(false) }
     val modelConfig by agentEngine.modelConfig.collectAsState()
+    val keyMissing = ProviderKeys.isMissing(modelConfig.provider, modelConfig.apiKey)
     val connectionStatus by bridgeClient.connectionStatus.collectAsState()
     val currentSession by agentEngine.currentSession.collectAsState()
     val artifacts by agentEngine.artifacts.collectAsState()
@@ -222,6 +225,11 @@ fun ChatScreen(
                     }
                 }
             }
+        } else if (keyMissing) {
+            // The text stays in the input; it is still there when the user comes back from Setup.
+            android.widget.Toast.makeText(context, "Add an API key first.", android.widget.Toast.LENGTH_SHORT).show()
+            focusManager.clearFocus()
+            onNavigateSetup()
         } else {
             val accepted = agentEngine.startTask(prompt, imgB64, mime)
             if (accepted) {
@@ -454,8 +462,10 @@ fun ChatScreen(
                     .fillMaxSize()
                     .padding(paddingValues)
             ) {
+                // One banner at a time: without a key nothing works, so that comes first.
+                if (keyMissing) MissingKeyBanner(modelConfig.provider.displayName, onSetUp = onNavigateSetup)
                 // Connection banner: only while Termux is not reachable
-                ConnectionBanner(
+                else ConnectionBanner(
                     status = connectionStatus,
                     onReconnect = { bridgeClient.reconnectIfDisconnected(force = true) },
                     onBoost = {
@@ -839,6 +849,10 @@ fun ChatScreen(
             currentConfig = modelConfig,
             preferenceManager = agentEngine.preferenceManager,
             onDismiss = { showModelPickerDialog = false },
+            onNeedsKey = {
+                showModelPickerDialog = false
+                onNavigateSetup()
+            },
             onModelSelected = { newConfig ->
                 agentEngine.setModelConfig(newConfig)
                 showModelPickerDialog = false
@@ -919,6 +933,7 @@ private fun QuickModelPickerDialog(
     currentConfig: ModelConfig,
     preferenceManager: PreferenceManager? = null,
     onDismiss: () -> Unit,
+    onNeedsKey: () -> Unit,
     onModelSelected: (ModelConfig) -> Unit
 ) {
     var selectedProvider by remember { mutableStateOf(currentConfig.provider) }
@@ -1026,8 +1041,22 @@ private fun QuickModelPickerDialog(
                     }
                 }
 
+                val savedKey = if (selectedProvider == currentConfig.provider) currentConfig.apiKey
+                    else preferenceManager?.loadProviderProfile(selectedProvider)?.apiKey.orEmpty()
+                val needsKey = ProviderKeys.isMissing(selectedProvider, savedKey)
+                if (needsKey) {
+                    Text(
+                        text = "No API key for ${selectedProvider.displayName} yet.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = YellowWarning
+                    )
+                }
                 Button(
                     onClick = {
+                        if (needsKey) {
+                            onNeedsKey()
+                            return@Button
+                        }
                         val newConfig = if (selectedProvider == currentConfig.provider) {
                             currentConfig.copy(
                                 modelName = selectedModel
@@ -1051,7 +1080,7 @@ private fun QuickModelPickerDialog(
                     shape = RoundedCornerShape(8.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = AccentPrimary, contentColor = DarkBackground)
                 ) {
-                    Text("Apply", fontWeight = FontWeight.Bold)
+                    Text(if (needsKey) "Add a key in Setup" else "Apply", fontWeight = FontWeight.Bold)
                 }
             }
         }

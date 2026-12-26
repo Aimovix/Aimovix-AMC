@@ -241,7 +241,7 @@ fun SetupChecklist(
 
     Surface(modifier = modifier.fillMaxWidth(), shape = MaterialTheme.shapes.medium, color = DarkCard) {
         Column(modifier = Modifier.padding(16.dp)) {
-            Text(text = "Setup", style = MaterialTheme.typography.titleMedium)
+            Text(text = "Connect Termux", style = MaterialTheme.typography.titleMedium)
             Text(
                 text = if (next == null) "All set" else "$done of ${steps.size} done",
                 style = MaterialTheme.typography.labelMedium

@@ -41,7 +41,9 @@ fun SetupWizardScreen(
     savedToken: String,
     onTokenChanged: (String) -> Unit,
     onNavigateChat: () -> Unit = {},
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    /** The AI model step on top; receives the function that opens a web page. */
+    aiModelStep: @Composable (openUrl: (String) -> Unit) -> Unit = {}
 ) {
     val context = LocalContext.current
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
@@ -56,6 +58,7 @@ fun SetupWizardScreen(
     var pairing by remember { mutableStateOf(false) }
     var phoneNotice by remember { mutableStateOf<SetupNotice?>(null) }
     var showDisclosure by remember { mutableStateOf(false) }
+    var showManual by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(connectionStatus) {
         facts = readSetupFacts(context, connectionStatus is ConnectionStatus.Connected)
@@ -63,7 +66,7 @@ fun SetupWizardScreen(
 
     val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         facts = readSetupFacts(context, connectionStatus is ConnectionStatus.Connected)
-        notice = if (granted) null else SetupNotice("Permission was not granted. You can still pair manually in Step 4.")
+        notice = if (granted) null else SetupNotice("Permission was not granted. You can still pair with the token under Manual setup.")
     }
 
     fun openUrl(url: String) {
@@ -107,7 +110,7 @@ fun SetupWizardScreen(
             if (started) {
                 "The installer is running in Termux. When it says 'Setup complete', press Start & pair again."
             } else {
-                "Could not open Termux. Run the installer from Step 2 instead."
+                "Could not open Termux. Copy the setup command under Manual setup instead."
             }
         )
     }
@@ -244,7 +247,7 @@ fun SetupWizardScreen(
                 TopAppBar(
                     title = {
                         Text(
-                            "Termux setup",
+                            "Setup",
                             fontSize = 17.sp,
                             fontWeight = FontWeight.Bold,
                             color = TextWhite
@@ -263,6 +266,18 @@ fun SetupWizardScreen(
                 .verticalScroll(scrollState)
                 .padding(16.dp)
         ) {
+            aiModelStep { openUrl(it) }
+
+            Spacer(modifier = Modifier.height(24.dp))
+
+            Text(text = "Termux", style = MaterialTheme.typography.titleMedium)
+            Text(
+                text = "Chatting works without it. With Termux the agent can also run commands, scripts and files on this phone.",
+                style = MaterialTheme.typography.bodySmall,
+                color = TextSecondary,
+                modifier = Modifier.padding(top = 4.dp, bottom = 12.dp)
+            )
+
             // Live Connection Status Card
             Surface(
                 modifier = Modifier.fillMaxWidth(),
@@ -366,8 +381,33 @@ fun SetupWizardScreen(
                 onAction = { step -> onPhoneStepAction(step) }
             )
 
-            Spacer(modifier = Modifier.height(24.dp))
+            Spacer(modifier = Modifier.height(16.dp))
 
+            // The checklist above does all of this step by step; the manual way is for when it cannot.
+            Surface(
+                onClick = { showManual = !showManual },
+                modifier = Modifier.fillMaxWidth(),
+                shape = MaterialTheme.shapes.medium,
+                color = DarkCard
+            ) {
+                Row(modifier = Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(text = "Manual setup", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            text = "Downloads, setup command, token and bridge commands",
+                            style = MaterialTheme.typography.labelMedium
+                        )
+                    }
+                    Icon(
+                        if (showManual) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                        contentDescription = if (showManual) "Hide manual setup" else "Show manual setup",
+                        tint = TextMuted
+                    )
+                }
+            }
+
+            androidx.compose.animation.AnimatedVisibility(visible = showManual, enter = amcEnter(), exit = amcExit()) {
+            Column(modifier = Modifier.padding(top = 20.dp)) {
             // Step 1: Install Termux & Termux:API
             Text(
                 "Step 1: Install Termux & Termux:API",
@@ -721,6 +761,8 @@ fun SetupWizardScreen(
                     Text("amc logs     -> Show live daemon output", color = TerminalGreen, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
                     Text("amc stop     -> Stop the background service", color = TerminalGreen, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
                 }
+            }
+            }
             }
         }
     }
