@@ -50,7 +50,7 @@ fun BackupCard(backup: SettingsBackup, onRestored: () -> Unit) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("Backup", style = MaterialTheme.typography.titleMedium)
             Text(
-                "Saves models, limits, prompts, personality, memory and blocked commands to a file. API keys, tokens and " +
+                "Saves models, limits, prompts, persona, memory and blocked commands to a file. API keys, tokens and " +
                     "permissions are not included. The file is not encrypted.",
                 style = MaterialTheme.typography.bodySmall,
                 color = TextSecondary
@@ -90,7 +90,7 @@ internal fun RestoreDialog(content: SettingsBackup.Content, onRestore: () -> Uni
                 content.summary().forEach { Text("• $it", style = MaterialTheme.typography.bodyMedium, color = TextWhite) }
                 Text(
                     "This replaces your current values. Only use files you saved yourself: the agent follows the " +
-                        "personality, memory and checklist in them. API keys and security settings do not change.",
+                        "persona, memory and checklist in them. API keys and security settings do not change.",
                     style = MaterialTheme.typography.bodySmall,
                     color = TextSecondary
                 )

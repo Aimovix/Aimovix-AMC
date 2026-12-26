@@ -35,8 +35,12 @@ object TextAttachments {
     }
 
     /** True for a stream another app may hand over: a content address that is not AMC's own. */
-    fun isForeignContent(uri: Uri, ownPackage: String): Boolean =
-        uri.scheme == "content" && uri.authority?.startsWith(ownPackage) != true
+    fun isForeignContent(uri: Uri, ownPackage: String): Boolean {
+        // Android ignores a user id in front of the authority ("0@com.example"), so it is ignored here too.
+        val authority = uri.authority?.substringAfterLast('@').orEmpty()
+        return uri.scheme.equals("content", ignoreCase = true) && authority.isNotEmpty() &&
+            !authority.startsWith(ownPackage, ignoreCase = true)
+    }
 
     suspend fun read(context: Context, uri: Uri): Outcome = withContext(Dispatchers.IO) {
         try {

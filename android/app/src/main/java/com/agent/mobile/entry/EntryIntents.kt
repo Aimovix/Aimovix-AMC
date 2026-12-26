@@ -37,8 +37,9 @@ object EntryIntents {
             body.isNotEmpty() -> body
             else -> title
         }.take(MAX_SHARED_CHARS)
-        val image = stream?.takeIf { type?.startsWith("image/") == true }
-        val file = stream?.takeIf { image == null && TextAttachments.isForeignContent(it, OWN_PACKAGE) }
+        val shared = stream?.takeIf { TextAttachments.isForeignContent(it, OWN_PACKAGE) }
+        val image = shared?.takeIf { type?.startsWith("image/") == true }
+        val file = shared?.takeIf { image == null }
         if (combined.isEmpty() && image == null && file == null) return null
         return ChatDraft(combined, image, file)
     }
@@ -50,12 +51,17 @@ object EntryIntents {
         streamOf(intent)
     )
 
-    /** The draft the relay put on a MainActivity intent, if any. */
+    /**
+     * The draft the relay put on a MainActivity intent, if any. Any app can start MainActivity, so the
+     * addresses are checked again: AMC must not read its own private files into the chat.
+     */
     fun draftFromRelay(intent: Intent?): ChatDraft? {
         intent ?: return null
         val text = intent.getStringExtra(EXTRA_DRAFT_TEXT)
-        val image = intent.getStringExtra(EXTRA_DRAFT_IMAGE)?.let { Uri.parse(it) }
-        val file = intent.getStringExtra(EXTRA_DRAFT_FILE)?.let { Uri.parse(it) }
+        fun foreign(extra: String) = intent.getStringExtra(extra)?.let { Uri.parse(it) }
+            ?.takeIf { TextAttachments.isForeignContent(it, OWN_PACKAGE) }
+        val image = foreign(EXTRA_DRAFT_IMAGE)
+        val file = foreign(EXTRA_DRAFT_FILE)
         if (text == null && image == null && file == null) return null
         return ChatDraft(text.orEmpty(), image, file)
     }

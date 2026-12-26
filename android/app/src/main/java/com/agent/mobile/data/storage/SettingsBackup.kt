@@ -39,7 +39,7 @@ class SettingsBackup(
             if (approvalTimeoutMinutes != null) add("Approval timeout: $approvalTimeoutMinutes min")
             if (heartbeatChecklist != null || heartbeatIntervalMinutes != null) add("Heartbeat checklist and interval")
             prompts?.let { add("Saved prompts: ${it.size}") }
-            if (persona != null) add("Personality of the agent")
+            if (persona != null) add("Persona and standing instructions")
             memory?.let { add("Memory entries: ${it.size}") }
             blockedCommands?.let { add("Blocked commands: ${it.size} (added to yours)") }
         }
