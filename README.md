@@ -66,7 +66,7 @@ Enter that token in **AMC → Setup → Step 4**, then select **Connect now**. A
 
 ### 5. Configure an AI provider
 
-In **Settings**, choose a provider, enter a model ID and API key, then save. You can switch models from the chat toolbar. For local inference, configure an OpenAI-compatible server at `http://127.0.0.1:8080/v1`.
+Open **AMC → Setup → AI model**: choose a provider, tap **Get a key** to open the page where that provider hands out keys, paste the key and tap **Save and test**. AMC says in plain words whether the key works, what to do if it does not, and which models it can use. This step works before Termux is connected. More options (server address, fallback model) are in **Settings**. You can switch models from the chat toolbar. For local inference, configure an OpenAI-compatible server at `http://127.0.0.1:8080/v1`.
 
 Model suggestions are editable examples, not a live availability catalog. Check your provider account for supported models and pricing. A model must support the features used by your task, such as images or tool calls.
 
@@ -151,11 +151,14 @@ Then just write to your bot, for example *"How full is my storage?"* or *"Take a
 
 ## Using AMC
 
-- **Chat:** submit a task, attach an image, or tap a quick action or example: it fills the input, so you can change it before you send. Replies are formatted (headings, lists, links, code); every code block has its own **Copy code** button. Press and hold a message to copy it, **edit and send** it again, send it again unchanged, or have a reply **read aloud** (the phone's text-to-speech, no network). Press and hold a tool's line to copy its command.
-- **Share to AMC:** in any app, choose *Share → Ask AMC* for a link, text or photo. It lands in the chat input of the running AMC; you add what to do with it and send it. Nothing shared runs on its own.
+- **Chat:** submit a task, attach an image or a text file (code, logs, CSV, notes; up to 40,000 characters, no PDF or Office files), or tap a quick action or example: it fills the input, so you can change it before you send. Replies are formatted (headings, lists, links, code); every code block has its own **Copy code** button. Press and hold a message to copy it, **edit and send** it again, send it again unchanged, **save it as a prompt**, **regenerate** the latest answer, or have a reply **read aloud** (the phone's text-to-speech, no network). Press and hold a tool's line to copy its command.
+- **Your own prompts:** **+** in the quick action bar saves a prompt under a name; tap it to fill the input, press and hold it to edit or delete it.
+- **Share to AMC:** in any app, choose *Share → Ask AMC* for a link, text, photo or text file. It lands in the chat input of the running AMC; you add what to do with it and send it. Nothing shared runs on its own.
 - **Shortcuts and tile:** press and hold the AMC icon for **New task** and **Stop agents**; add the Quick Settings tile **Stop AMC agents** to stop every agent run from anywhere.
 - **Agent runs:** the list icon in the chat's top bar (with the number of running agents) shows what works right now — chat, background tasks, Telegram, sub-agents — with **Stop** for each, and the recent background runs with their status, their **Report** and **Open chat**.
-- **Chats drawer:** swipe a chat to the left to delete it. Undo is available for a few seconds.
+- **Chats drawer:** pin a chat to the top, rename, export or delete it from its menu, or swipe it to the left to delete it (undo is available for a few seconds). Search covers titles and messages; tapping a hit opens the chat at that message. If a task is running, AMC asks before you leave its chat.
+- **Backup:** **Settings → Backup** saves models, limits, your prompts, persona, memory and blocked commands to a file and restores them, for example on a new phone. API keys, tokens and server addresses are not in it, and a file can never change the security settings. The file is not encrypted; restore only files you saved yourself.
+- **Updates and problems:** **Settings → About AMC** shows the version, checks GitHub for a newer release when you tap it, and opens a prepared problem report.
 - **Try a command:** in **Settings**, type a command or tap an example to see how each security mode would treat it. Phone actions use tool syntax, for example `screen_tap Send @com.whatsapp` or `open_app Sparkasse`. Nothing runs there.
 - **Security presets:** choose between **Autonomous** (default; routine work runs on its own, while SMS, calls, camera, location, clipboard, deleting files and killing processes still ask first), **Supervised** (every action needs approval), **Full machine** (manual review for commands, full device file access), **Unattended (Turbo)** (without the opt-in: no approval prompts except for always-confirm actions, only catastrophic commands blocked; with the opt-in: the [unattended mode](#unattended-mode)), and **Custom** (granular control with strict mode, custom allowlists, and blocklists). Background runs can never approve themselves: actions that need approval are skipped and listed in the result notification.
 - **Strict mode:** available in Custom preset; requires approval for every agent command, even operations covered by a custom allowlist.

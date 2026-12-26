@@ -23,7 +23,7 @@ The developers do not receive any of your data: AMC has no servers of its own. F
 
 Phone control does not store screen contents, screenshots or notifications by itself. They become part of the chat (and, shortened, of the audit log) only when a tool returns them to the agent. Password fields are never read, and typed passwords are not stored in the chat or audit log. One-time codes in notifications are hidden before the agent sees them.
 
-Android app backups are disabled for AMC (`allowBackup=false`). *Settings → Backup* writes models, limits, prompts, personality, memory and blocked commands to a file you choose; it is not encrypted and contains no API keys or tokens. AMC contains no analytics, crash reporting, advertising or tracking SDKs.
+Android app backups are disabled for AMC (`allowBackup=false`). *Settings → Backup* writes models, limits, prompts, persona, memory and blocked commands to a file you choose; it is not encrypted and contains no API keys or tokens. AMC contains no analytics, crash reporting, advertising or tracking SDKs.
 
 ## 3. Data sent to third parties
 

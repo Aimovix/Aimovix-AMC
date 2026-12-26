@@ -23,7 +23,7 @@ Die Entwickler erhalten keine deiner Daten: AMC hat keine eigenen Server. Über 
 
 Die Handy-Steuerung speichert Bildschirminhalte, Screenshots und Benachrichtigungen nicht von sich aus. Sie werden nur Teil des Chats (und gekürzt des Audit-Protokolls), wenn ein Werkzeug sie an den Agenten zurückgibt. Passwortfelder werden nie gelesen, eingetippte Passwörter werden nicht im Chat oder Audit-Protokoll gespeichert. Einmal-Codes in Benachrichtigungen werden ausgeblendet, bevor der Agent sie sieht.
 
-App-Backups sind für AMC deaktiviert (`allowBackup=false`). *Settings → Backup* schreibt Modelle, Grenzen, Vorlagen, Persönlichkeit, Gedächtnis und gesperrte Befehle in eine Datei, die du auswählst; sie ist nicht verschlüsselt und enthält keine API-Schlüssel oder Tokens. AMC enthält keine Analyse-, Absturzbericht-, Werbe- oder Tracking-SDKs.
+App-Backups sind für AMC deaktiviert (`allowBackup=false`). *Settings → Backup* schreibt Modelle, Grenzen, Vorlagen, Persona, Gedächtnis und gesperrte Befehle in eine Datei, die du auswählst; sie ist nicht verschlüsselt und enthält keine API-Schlüssel oder Tokens. AMC enthält keine Analyse-, Absturzbericht-, Werbe- oder Tracking-SDKs.
 
 ## 3. Übermittlung an Dritte
 
