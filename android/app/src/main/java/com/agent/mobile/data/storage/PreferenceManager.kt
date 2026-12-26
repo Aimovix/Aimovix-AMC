@@ -85,6 +85,7 @@ class PreferenceManager(
         const val DEFAULT_APPROVAL_TIMEOUT_MIN = 10
         private const val KEY_PHONE_BACKGROUND = "key_phone_control_background"
         private const val KEY_NOTIFICATION_TRIGGERS = "key_notification_triggers"
+        private const val LEGACY_PRESET_TURBO = "TURBO"
         private const val KEY_UNATTENDED_CONSENT = "key_unattended_consent_version"
         private const val KEY_UNATTENDED_CONSENT_AT = "key_unattended_consent_at"
         private const val KEY_UNATTENDED_SETTINGS = "key_unattended_settings"
@@ -222,6 +223,15 @@ class PreferenceManager(
 
     fun loadSecurityPreset(): SecurityPreset {
         val presetName = prefs.getString(KEY_SECURITY_PRESET, null)
+        if (presetName == LEGACY_PRESET_TURBO) {
+            // "Unattended (Turbo)" became part of Autonomous. Who had accepted that nothing asks
+            // there does not have to confirm it again.
+            if (loadUnattendedConsentVersion() == 1) {
+                saveUnattendedConsent(com.agent.mobile.unattended.UnattendedPolicy.CONSENT_VERSION)
+            }
+            saveSecurityPreset(SecurityPreset.AUTONOMOUS)
+            return SecurityPreset.AUTONOMOUS
+        }
         if (presetName != null) {
             return try {
                 SecurityPreset.valueOf(presetName)
@@ -231,7 +241,7 @@ class PreferenceManager(
         }
         val legacyMode = prefs.getString(KEY_LEGACY_EXEC_MODE, null)
         if (legacyMode != null) {
-            val migrated = if (legacyMode == "AUTOPILOT") SecurityPreset.TURBO else SecurityPreset.DEFAULT
+            val migrated = if (legacyMode == "AUTOPILOT") SecurityPreset.AUTONOMOUS else SecurityPreset.DEFAULT
             saveSecurityPreset(migrated)
             prefs.edit().remove(KEY_LEGACY_EXEC_MODE).apply()
             return migrated
@@ -403,9 +413,9 @@ class PreferenceManager(
         prefs.edit().putString(KEY_NOTIFICATION_TRIGGERS, com.agent.mobile.phone.NotificationTriggers.serialize(triggers)).apply()
     }
 
-    // --- Unattended mode ----------------------------------------------------------------------
+    // --- Autonomous rules (package unattended) -------------------------------------------------
 
-    /** Version of the unattended opt-in the user accepted (0: never). */
+    /** Version of the confirmation "Autonomous never asks" the user accepted (0: never). */
     fun loadUnattendedConsentVersion(): Int = prefs.getInt(KEY_UNATTENDED_CONSENT, 0)
 
     fun saveUnattendedConsent(version: Int) {
@@ -419,15 +429,17 @@ class PreferenceManager(
         prefs.edit().putString(KEY_UNATTENDED_SETTINGS, settings.toJson()).apply()
     }
 
-    /**
-     * Unattended mode is the Turbo preset after the user accepted the opt-in. Without the opt-in,
-     * Turbo behaves as before (actions that affect other people still ask).
-     */
-    fun isUnattendedActive(): Boolean =
-        loadSecurityPreset() == SecurityPreset.TURBO &&
-            loadUnattendedConsentVersion() >= com.agent.mobile.unattended.UnattendedPolicy.CONSENT_VERSION
+    /** Whether the user confirmed once that Autonomous acts without asking. */
+    fun isAutonomyConfirmed(): Boolean =
+        loadUnattendedConsentVersion() >= com.agent.mobile.unattended.UnattendedPolicy.CONSENT_VERSION
 
-    /** The block list the phone tools apply right now: with the unattended floor while that mode is on. */
+    /**
+     * True while nothing asks: the Autonomous preset after its one-time confirmation. Without the
+     * confirmation Autonomous behaves like Balanced (sensitive actions ask).
+     */
+    fun isUnattendedActive(): Boolean = loadSecurityPreset() == SecurityPreset.AUTONOMOUS && isAutonomyConfirmed()
+
+    /** The block list the phone tools apply right now: with the floor of the Autonomous rules while nothing asks. */
     fun loadEffectivePhoneBlocklist(): com.agent.mobile.phone.PackageBlocklist {
         val raw = loadPhoneBlocklist()
         return if (isUnattendedActive()) com.agent.mobile.unattended.SecurityFloor.blocklist(raw) else raw

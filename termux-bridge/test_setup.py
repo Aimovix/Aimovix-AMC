@@ -40,3 +40,23 @@ esac''',
             for name in names:
                 self.assertEqual((target / name).read_text(), 'original-' + name)
             self.assertEqual(list(target.glob('.install.*')), [])
+
+    def test_the_last_allow_external_apps_entry_decides(self):
+        """The block of setup.sh that lets the AMC app start the bridge, run on its own."""
+        text = Path(__file__).with_name('setup.sh').read_text()
+        start = text.index('if [ "${AMC_ALLOW_EXTERNAL_APPS:-1}" = "1" ]; then')
+        block = text[start:text.index('\nfi\n', start) + 4]
+        cases = {
+            '': 1, '# allow-external-apps = true\n': 1, 'allow-external-apps = true\n': 0,
+            'allow-external-apps = true\nallow-external-apps = false': 1, ' allow-external-apps=true': 0,
+        }
+        for before, added in cases.items():
+            with self.subTest(before=before), tempfile.TemporaryDirectory() as directory:
+                properties = Path(directory) / '.termux' / 'termux.properties'
+                properties.parent.mkdir()
+                properties.write_text(before)
+                subprocess.run(['bash', '-ec', block], env={**os.environ, 'HOME': directory}, check=True, timeout=10)
+                lines = [line.strip() for line in properties.read_text().splitlines()]
+                entries = [line for line in lines if line.startswith('allow-external-apps')]
+                self.assertEqual(entries[-1].replace(' ', ''), 'allow-external-apps=true')
+                self.assertEqual(properties.read_text().count('# Lets the AMC app'), added)

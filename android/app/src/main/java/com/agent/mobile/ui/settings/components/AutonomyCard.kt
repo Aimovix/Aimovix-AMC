@@ -102,7 +102,7 @@ fun AutonomyCard(
                     style = MaterialTheme.typography.bodyMedium.copy(color = TextWhite, fontWeight = FontWeight.SemiBold)
                 )
                 Text(
-                    "How many tool rounds the agent may use before it stops and asks you to continue.",
+                    "How many tool rounds the agent may use before it stops and asks you to continue. In Autonomous it continues on its own up to three times.",
                     style = MaterialTheme.typography.bodySmall.copy(color = TextMuted, fontSize = 11.sp)
                 )
                 Slider(

@@ -38,7 +38,7 @@ data class RunReport(
         section("Changed files", filesChanged)
         section("Apps operated", appsOperated)
         section("Messages sent", messagesSent)
-        section("Refused by the unattended rules", autoDenied)
+        section("Refused by your rules", autoDenied)
         section("Blocked", blocked)
         section("Errors", errors)
         section("Questions for you (the agent decided itself)", questions)

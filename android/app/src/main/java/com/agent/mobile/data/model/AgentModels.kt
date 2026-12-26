@@ -16,9 +16,18 @@ enum class SecurityPreset(
     val title: String,
     val description: String
 ) {
+    /**
+     * Never asks (after the one-time confirmation, see UnattendedPolicy.CONSENT_VERSION): fixed
+     * rules the user can change allow or refuse each sensitive action. Until it is confirmed the
+     * agent behaves as in [BALANCED].
+     */
     AUTONOMOUS(
         title = "Autonomous",
-        description = "Recommended. The agent works on its own: reading, writing, scripts, installs and downloads run automatically. Sensitive actions (SMS, calls, camera, location, deleting files, killing processes) still ask for approval."
+        description = "Never asks for permission. The agent works on its own until the task is done; your rules decide which sensitive actions run, everything is logged."
+    ),
+    BALANCED(
+        title = "Balanced",
+        description = "Routine work (reading, writing, scripts, installs, downloads) runs on its own. Sensitive actions (messages, calls, camera, location, deleting files) ask first."
     ),
     DEFAULT(
         title = "Supervised",
@@ -27,10 +36,6 @@ enum class SecurityPreset(
     FULL_MACHINE(
         title = "Full machine",
         description = "All terminal commands require review. The agent can read or write to any file in the machine."
-    ),
-    TURBO(
-        title = "Unattended (Turbo)",
-        description = "Runs finish without asking anybody: fixed rules allow or refuse each sensitive action, everything is logged and every run ends with a report. Needs a one-time opt-in; the floor (banking apps, security settings, AMC itself) stays blocked."
     ),
     CUSTOM(
         title = "Custom",

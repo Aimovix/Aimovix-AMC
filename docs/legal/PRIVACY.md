@@ -27,7 +27,7 @@ Android app backups are disabled for AMC (`allowBackup=false`). *Settings → Ba
 
 ## 3. Data sent to third parties
 
-- **AI provider you configure** (e.g. Google Gemini, OpenAI, Anthropic, Groq, OpenRouter): your messages, attached images and files, the agent's memory, the system prompt and the output of tools the agent runs. Tool output can contain file contents and, if the agent reads them with your confirmation, messages, contacts, call logs, photos or your location. With **Phone control** it can also contain the text of the screen, screenshots and notifications. Processing is governed by the provider's terms and privacy policy and may take place outside the EU/EEA. Using a **local model** keeps this data on your device. When you tap *Test* or *Save and test*, AMC asks the provider which models your key may use and sends one very short test message.
+- **AI provider you configure** (e.g. Google Gemini, OpenAI, Anthropic, Groq, OpenRouter): your messages, attached images and files, the agent's memory, the system prompt and the output of tools the agent runs. Tool output can contain file contents and, if the agent reads them (with your confirmation, or under your Autonomous rules), messages, contacts, call logs, photos or your location. With **Phone control** it can also contain the text of the screen, screenshots and notifications. Processing is governed by the provider's terms and privacy policy and may take place outside the EU/EEA. Using a **local model** keeps this data on your device. When you tap *Test* or *Save and test*, AMC asks the provider which models your key may use and sends one very short test message.
 - **Websites** the agent opens with `web_fetch` or `curl` receive ordinary requests from your phone, including your IP address.
 - **GitHub** receives a request with your IP address only when you tap *Check for updates*. *Report a problem* opens a GitHub page with the AMC and Android version filled in; you decide whether to send it.
 - **DuckDuckGo** receives the search terms of the `web_search` tool and your IP address.
@@ -39,7 +39,7 @@ Android app backups are disabled for AMC (`allowBackup=false`). *Settings → Ba
 
 ## 4. Other people's data
 
-Messages, contacts, call logs, photos and recordings contain personal data of other people; so can the screen of a messaging app and your notifications. AMC always asks for your confirmation before reading or creating such data (for messaging and contacts apps once per app and task, for sending every time), in every security mode (in the app, or through buttons in your paired Telegram chat), and never does so in unattended background runs. You are responsible for having a legal basis (for example their consent) when you process it beyond purely personal or household purposes.
+Messages, contacts, call logs, photos and recordings contain personal data of other people; so can the screen of a messaging app and your notifications. AMC asks for your confirmation before reading or creating such data (for messaging and contacts apps once per app and task, for sending every time; in the app, or through buttons in your paired Telegram chat), also in background runs. The exception is the **Autonomous** preset: after you confirmed it once, nothing asks, and the rules you set there decide (reading, notifications and sending messages are allowed by default; you can switch each off). You are responsible for having a legal basis (for example their consent) when you process it beyond purely personal or household purposes.
 
 ## 5. Permissions
 

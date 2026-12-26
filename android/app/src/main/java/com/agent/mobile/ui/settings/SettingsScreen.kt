@@ -613,16 +613,24 @@ fun SettingsScreen(
             )
 
             // Section 4: Security Cockpit & Guardrails
+            var autonomousRules by remember(restoreCount) { mutableStateOf(preferenceManager.loadUnattendedSettings()) }
+            val securityPreset by agentEngine.securityPreset.collectAsState()
+            val autonomyConfirmed by agentEngine.autonomyConfirmed.collectAsState()
             key(restoreCount) {
                 SecurityCockpitCard(
                     agentEngine = agentEngine,
                     preferenceManager = preferenceManager,
-                    chatRepository = chatRepository
+                    chatRepository = chatRepository,
+                    onRulesChange = { autonomousRules = it }
                 )
             }
 
             // Section 4b: try a command against every security mode
-            PolicySimulatorCard(remoteScreenControl = remotePhoneControl)
+            PolicySimulatorCard(
+                remoteScreenControl = remotePhoneControl,
+                rules = autonomousRules,
+                autonomyActive = autonomyConfirmed && securityPreset == com.agent.mobile.data.model.SecurityPreset.AUTONOMOUS
+            )
 
             // Section 4c: local model on the phone (Termux llama.cpp)
             if (bridgeClient != null) {

@@ -22,9 +22,9 @@ data class SecurityAssessment(
     val sensitive: Boolean = level == RiskLevel.HIGH,
     /**
      * Actions that affect other people or cost money (SMS, calls, reading contacts/messages,
-     * camera, microphone). They always need the user's personal confirmation, in every preset
-     * including Turbo. Background runs never perform them on their own: they pause and ask, and
-     * continue only after the user approved that exact call.
+     * camera, microphone). They always need the user's personal confirmation, except in the
+     * confirmed Autonomous preset, where the user's rules decide. In every other preset background
+     * runs pause and ask, and continue only after the user approved that exact call.
      */
     val alwaysConfirm: Boolean = false,
     /**
@@ -625,6 +625,13 @@ object CommandSecurityFilter {
     }
 
     /**
+     * Whether an action affects other people, privacy or data that cannot be restored. These are
+     * the actions Balanced asks about and the Autonomous rules allow or refuse.
+     */
+    fun isSensitive(assessment: SecurityAssessment): Boolean =
+        !assessment.isBlocked && (assessment.alwaysConfirm || (assessment.level == RiskLevel.HIGH && assessment.sensitive))
+
+    /**
      * Evaluates whether a command requires manual user approval based on the active SecurityPreset.
      * Catastrophic commands (isBlocked) are unconditionally rejected and never prompt for approval.
      */
@@ -632,10 +639,12 @@ object CommandSecurityFilter {
         if (assessment.isBlocked) return false
         if (assessment.alwaysConfirm) return true
         return when (preset) {
-            SecurityPreset.TURBO -> false
-            // Autonomous: routine work (reading, writing, scripts, installs, downloads) runs on its own;
+            // Balanced: routine work (reading, writing, scripts, installs, downloads) runs on its own;
             // privacy-sensitive and destructive actions still need the user.
-            SecurityPreset.AUTONOMOUS -> assessment.level == RiskLevel.HIGH && assessment.sensitive
+            SecurityPreset.BALANCED -> isSensitive(assessment)
+            // Only reached before the one-time confirmation: afterwards the unattended rules decide
+            // and nothing asks (see UnattendedPolicy).
+            SecurityPreset.AUTONOMOUS -> isSensitive(assessment)
             SecurityPreset.DEFAULT -> true
             SecurityPreset.FULL_MACHINE -> true
             SecurityPreset.CUSTOM -> {

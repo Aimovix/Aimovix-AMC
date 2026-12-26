@@ -178,13 +178,13 @@ class PhoneControlEngineTest {
     }
 
     @Test
-    fun remoteScreenActionsAlwaysAskEvenInTurboAndShowTheOverlay() = runBlocking {
+    fun remoteScreenActionsAskUnlessAutonomousIsConfirmedAndShowTheOverlay() = runBlocking {
         toolCall("c1", PhoneTools.SCREEN_SCROLL, JSONObject().put("direction", "down"))
         toolCall("c2", PhoneTools.SCREEN_SCROLL, JSONObject().put("direction", "up"))
         reply("Done scrolling.")
         val phone = FakePhone()
         val asked = CopyOnWriteArrayList<String>()
-        val e = engine(phone, SecurityPreset.TURBO)
+        val e = engine(phone, SecurityPreset.AUTONOMOUS)
         e.approvalHandler = { call, _ -> asked += AgentTools.describe(call); true }
         val result = e.runHeadless("Telegram", "scroll", RunMode.REMOTE)
         assertEquals("Done scrolling.", result.summary)

@@ -24,7 +24,7 @@ data class AuditEventEntity(
     val origin: String,
     /** INTERACTIVE, UNATTENDED, REMOTE, SUBAGENT (how the run was attended). */
     val mode: String,
-    /** Security preset active at that moment (UNATTENDED when Turbo runs as unattended mode). */
+    /** Security preset active at that moment (UNATTENDED when Autonomous is confirmed and nothing asks). */
     val preset: String,
     val tool: String,
     /** App the call is about (phone control), when known. */

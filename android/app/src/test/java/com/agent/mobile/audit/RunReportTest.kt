@@ -38,7 +38,7 @@ class RunReportTest {
         assertTrue(report.errors.single().contains("exit 2"))
         val text = report.toText()
         assertTrue(text.contains("partly done"))
-        assertTrue(text.contains("Refused by the unattended rules (1)"))
+        assertTrue(text.contains("Refused by your rules (1)"))
 
         assertEquals(RunReport.Outcome.DONE, RunReport.build("t", "g", "ok", true, events.take(3)).outcome)
         assertEquals(RunReport.Outcome.BLOCKED, RunReport.build("t", "g", "x", false, events.take(1), "limit: 20 messages").outcome)

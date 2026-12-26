@@ -28,7 +28,7 @@ class PhoneToolPolicyTest {
         val a = assess(call(PhoneTools.SCREEN_READ), ctx("com.android.chrome", "Chrome"))
         assertEquals(RiskLevel.LOW, a.level)
         assertFalse(a.alwaysConfirm)
-        assertFalse(CommandSecurityFilter.shouldRequireApproval(a, SecurityPreset.AUTONOMOUS))
+        assertFalse(CommandSecurityFilter.shouldRequireApproval(a, SecurityPreset.BALANCED))
         assertTrue(CommandSecurityFilter.shouldRequireApproval(a, SecurityPreset.DEFAULT))
     }
 
@@ -36,7 +36,7 @@ class PhoneToolPolicyTest {
     fun ordinaryTapIsMediumAndScrollIsLow() {
         val tap = assess(call(PhoneTools.SCREEN_TAP, "target" to "e3"), ctx("com.example.notes", "Notes", TargetInfo("Add note")))
         assertEquals(RiskLevel.MEDIUM, tap.level)
-        assertFalse(CommandSecurityFilter.shouldRequireApproval(tap, SecurityPreset.AUTONOMOUS))
+        assertFalse(CommandSecurityFilter.shouldRequireApproval(tap, SecurityPreset.BALANCED))
         val scroll = assess(call(PhoneTools.SCREEN_SCROLL, "direction" to "down"), ctx("com.example.notes"))
         assertEquals(RiskLevel.LOW, scroll.level)
     }
@@ -307,7 +307,7 @@ class PhoneToolPolicyTest {
     fun clipboardIsSensitiveLikeTheTermuxCommand() {
         val get = assess(call(PhoneTools.CLIPBOARD, "action" to "get"), PhoneRiskContext())
         assertEquals(RiskLevel.HIGH, get.level)
-        assertTrue(CommandSecurityFilter.shouldRequireApproval(get, SecurityPreset.AUTONOMOUS))
+        assertTrue(CommandSecurityFilter.shouldRequireApproval(get, SecurityPreset.BALANCED))
         assertEquals(CommandSecurityFilter.analyze("termux-clipboard-get").level, get.level)
         assertTrue(assess(call(PhoneTools.CLIPBOARD, "action" to "wipe"), PhoneRiskContext()).isBlocked)
     }
@@ -320,5 +320,23 @@ class PhoneToolPolicyTest {
         assertTrue(assess(call(PhoneTools.SCREEN_CAPTURE), termux).isBlocked)
         assertTrue(AgentTools.assess(ToolCall(name = PhoneTools.PRIVILEGED_SHELL, arguments = mapOf("command" to "input text ls")), termux).isBlocked)
         assertFalse(assess(call(PhoneTools.SCREEN_GLOBAL, "action" to "home"), termux).isBlocked)
+    }
+
+    @Test
+    fun zoomingIsLikeScrollingAndADoubleTapInAChatCanSendAReaction() {
+        val zoom = assess(call(PhoneTools.SCREEN_ZOOM, "direction" to "in"), ctx("com.google.android.apps.maps", "Maps"))
+        assertEquals(RiskLevel.LOW, zoom.level)
+        assertTrue(assess(call(PhoneTools.SCREEN_ZOOM, "direction" to "left"), ctx("com.example.notes")).isBlocked)
+        assertTrue(assess(call(PhoneTools.SCREEN_ZOOM, "direction" to "in"), ctx("com.starfinanz.smob.android.sfinanzstatus", "Sparkasse")).isBlocked)
+
+        val doubleTap = call(PhoneTools.SCREEN_TAP, "target" to "e3", "double_tap" to "true")
+        assertEquals(RiskLevel.MEDIUM, assess(doubleTap, ctx("com.example.photos", "Photos", TargetInfo("Beach"))).level)
+        val inChat = assess(doubleTap, ctx("com.whatsapp", "WhatsApp", TargetInfo("Hello")))
+        assertTrue(inChat.alwaysConfirm)
+        assertNull("Reading the chat does not cover reactions", inChat.grantKey)
+        assertEquals(
+            com.agent.mobile.unattended.UnattendedCategory.SEND_MESSAGES,
+            com.agent.mobile.unattended.ActionClassifier.classify(doubleTap, inChat)
+        )
     }
 }

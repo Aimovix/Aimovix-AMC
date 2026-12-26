@@ -56,6 +56,8 @@ fun SetupWizardScreen(
     }
     var notice by remember { mutableStateOf<SetupNotice?>(null) }
     var pairing by remember { mutableStateOf(false) }
+    // The user went to Termux to paste the first-time line: pair as soon as AMC is in front again.
+    var pairOnReturn by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     var phoneNotice by remember { mutableStateOf<SetupNotice?>(null) }
     var showDisclosure by remember { mutableStateOf(false) }
     var showManual by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
@@ -91,16 +93,31 @@ fun SetupWizardScreen(
                     bridgeClient.forceReconnect(outcome.token)
                 }
                 TermuxPairing.Outcome.NotInstalled -> notice = SetupNotice(
-                    message = "The AMC bridge is not installed in Termux yet.",
+                    message = "The bridge is not installed yet. If the installer is still running in Termux, wait for " +
+                        "\"Setup complete\" and tap Start & pair again. Otherwise install it here:",
                     canInstallBridge = true
                 )
                 is TermuxPairing.Outcome.NeedsExternalApps -> notice = SetupNotice(
-                    message = outcome.message + " Run this once in Termux:",
+                    message = outcome.message,
+                    // Shown in the step itself unless Termux accepted commands before.
                     command = TermuxRunCommand.ALLOW_EXTERNAL_APPS_COMMAND
+                        .takeIf { TermuxRunCommand.externalApps(context) == TermuxRunCommand.ExternalApps.ALLOWED }
                 )
                 is TermuxPairing.Outcome.Failed -> notice = SetupNotice(outcome.message)
             }
             facts = readSetupFacts(context, connectionStatus is ConnectionStatus.Connected)
+        }
+    }
+
+    /** Copies the first-time line and opens Termux; coming back pairs. */
+    fun prepareTermux() {
+        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        clipboard.setPrimaryClip(ClipData.newPlainText("Termux command", TermuxRunCommand.FIRST_TIME_COMMAND))
+        if (TermuxBridgeClient.openTermuxApp(context)) {
+            pairOnReturn = true
+            Toast.makeText(context, "Copied. Long press in Termux, Paste, then Enter.", Toast.LENGTH_LONG).show()
+        } else {
+            notice = SetupNotice("The line is copied. Open Termux yourself, paste it and press Enter.")
         }
     }
 
@@ -136,7 +153,7 @@ fun SetupWizardScreen(
                     notice = SetupNotice("Open Android settings, then Apps, AMC, Battery, and choose Unrestricted.")
                 }
             }
-            SetupStep.PAIRED -> startPairing()
+            SetupStep.PAIRED -> if (needsFirstTimeCommand(facts)) prepareTermux() else startPairing()
             else -> Unit // phone control steps are handled by onPhoneStepAction
         }
     }
@@ -231,6 +248,10 @@ fun SetupWizardScreen(
                 isTermuxIgnoringBattery = TermuxBridgeClient.isIgnoringBatteryOptimizations(context, "com.termux")
                 facts = readSetupFacts(context, bridgeClient.connectionStatus.value is ConnectionStatus.Connected)
                 bridgeClient.reconnectIfDisconnected(force = true)
+                if (pairOnReturn) {
+                    pairOnReturn = false
+                    if (bridgeClient.connectionStatus.value !is ConnectionStatus.Connected && !pairing) startPairing()
+                }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -370,7 +391,8 @@ fun SetupWizardScreen(
                 notice = notice,
                 onAction = { step -> onStepAction(step) },
                 onInstallBridge = { installBridge() },
-                onContinueToChat = onNavigateChat
+                onContinueToChat = onNavigateChat,
+                onPairNow = { startPairing() }
             )
 
             Spacer(modifier = Modifier.height(16.dp))

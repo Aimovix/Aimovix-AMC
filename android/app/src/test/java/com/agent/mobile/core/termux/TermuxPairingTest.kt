@@ -20,7 +20,7 @@ class TermuxPairingTest {
     fun refusalAboutExternalAppsAsksForTheSetting() {
         val refused = TermuxRunCommand.Result(
             exitCode = -1, stdout = "", stderr = "", errCode = 2,
-            errMessage = "allow-external-apps property is not set to true"
+            errMessage = "RunCommandService requires `allow-external-apps` property to be set to `true` in `~/.termux/termux.properties` file."
         )
         assertTrue(TermuxPairing.classify(refused) is TermuxPairing.Outcome.NeedsExternalApps)
     }

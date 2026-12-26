@@ -88,7 +88,7 @@ class RunsInboxTest {
         val text = RunsInbox.report(row, repo, repo.auditLogger)
         assertTrue(text, text.contains("Goal: Back up my photos"))
         assertTrue(text.contains("Copied 120 photos"))
-        assertTrue(text.contains("Refused by the unattended rules (1)"))
+        assertTrue(text.contains("Refused by your rules (1)"))
     }
 
     @Test

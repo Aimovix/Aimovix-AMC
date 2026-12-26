@@ -13,6 +13,39 @@ class PolicySimulatorTest {
         CommandSecurityFilter.setCustomRules(emptyList(), emptyList(), false)
     }
 
+    /** Every supervised mode asks; Autonomous never does: its rules run or skip the action. */
+    private fun assertAsksExceptInAutonomous(command: String, autonomous: PolicyVerdict) {
+        verdicts(command).forEach { (preset, verdict) ->
+            assertEquals("$command in $preset", if (preset == SecurityPreset.AUTONOMOUS) autonomous else PolicyVerdict.ASKS, verdict)
+        }
+    }
+
+    @Test
+    fun autonomousNeverAsksWhateverTheCommand() {
+        val commands = listOf(
+            "termux-sms-send -n 1 hi", "termux-telephony-call 0123", "rm -r ~/x", "termux-camera-photo ~/a.jpg", "termux-location",
+            "screen_tap Send @com.whatsapp", "screen_tap \"Buy now\" @com.example.shop", "open_app com.whatsapp", "notifications_list",
+            "privileged_shell pm uninstall com.example.game", "clipboard get", "kill 1234", "some-unknown-tool --x"
+        )
+        commands.forEach { cmd ->
+            assertNotEquals(cmd, PolicyVerdict.ASKS, verdicts(cmd)[SecurityPreset.AUTONOMOUS])
+            assertNotEquals(cmd, PolicyVerdict.ASKS, PolicySimulator.evaluate(cmd, remoteScreenControl = true, autonomyActive = true)!!.remote)
+        }
+    }
+
+    @Test
+    fun autonomousFollowsTheUsersRules() {
+        assertEquals(PolicyVerdict.REFUSED, verdicts("termux-telephony-call 0123")[SecurityPreset.AUTONOMOUS])
+        val everything = com.agent.mobile.unattended.UnattendedSettings(
+            allowed = com.agent.mobile.unattended.UnattendedCategory.entries.toSet()
+        )
+        fun withAll(cmd: String) = PolicySimulator.evaluate(cmd, rules = everything)!!.verdicts
+            .single { it.preset == SecurityPreset.AUTONOMOUS }.verdict
+        assertEquals(PolicyVerdict.RUNS, withAll("termux-telephony-call 0123"))
+        assertEquals("The floor stays", PolicyVerdict.BLOCKED, withAll("am start -n com.agent.mobile/.MainActivity"))
+        assertEquals("The floor stays", PolicyVerdict.BLOCKED, withAll("rm -rf /"))
+    }
+
     private fun verdicts(command: String): Map<SecurityPreset, PolicyVerdict> =
         PolicySimulator.evaluate(command)!!.verdicts.associate { it.preset to it.verdict }
 
@@ -27,25 +60,25 @@ class PolicySimulatorTest {
     }
 
     @Test
-    fun smsAlwaysAsksEvenInTurbo() {
-        verdicts("termux-sms-send -n 0123456 \"Hi\"").values.forEach { assertEquals(PolicyVerdict.ASKS, it) }
+    fun smsAsksInEveryModeButAutonomous() {
+        assertAsksExceptInAutonomous("termux-sms-send -n 0123456 \"Hi\"", PolicyVerdict.RUNS)
     }
 
     @Test
-    fun deletingASingleHomeFileRunsInAutonomousButARecursiveDeleteAsks() {
+    fun deletingASingleHomeFileRunsInBalancedButARecursiveDeleteAsks() {
         val v = verdicts("rm ~/old-notes.txt")
-        assertEquals(PolicyVerdict.RUNS, v[SecurityPreset.AUTONOMOUS])
+        assertEquals(PolicyVerdict.RUNS, v[SecurityPreset.BALANCED])
         assertEquals(PolicyVerdict.ASKS, v[SecurityPreset.DEFAULT])
-        assertEquals(PolicyVerdict.RUNS, v[SecurityPreset.TURBO])
+        assertEquals(PolicyVerdict.RUNS, v[SecurityPreset.AUTONOMOUS])
         val r = verdicts("rm -r ~/old-project")
-        assertEquals(PolicyVerdict.ASKS, r[SecurityPreset.AUTONOMOUS])
-        assertEquals(PolicyVerdict.ASKS, verdicts("rm ~/storage/shared/DCIM/a.jpg")[SecurityPreset.AUTONOMOUS])
+        assertEquals(PolicyVerdict.ASKS, r[SecurityPreset.BALANCED])
+        assertEquals(PolicyVerdict.ASKS, verdicts("rm ~/storage/shared/DCIM/a.jpg")[SecurityPreset.BALANCED])
     }
 
     @Test
-    fun packageInstallRunsInAutonomousButAsksInSupervised() {
+    fun packageInstallRunsInBalancedButAsksInSupervised() {
         val v = verdicts("pkg install -y jq")
-        assertEquals(PolicyVerdict.RUNS, v[SecurityPreset.AUTONOMOUS])
+        assertEquals(PolicyVerdict.RUNS, v[SecurityPreset.BALANCED])
         assertEquals(PolicyVerdict.ASKS, v[SecurityPreset.DEFAULT])
     }
 
@@ -62,9 +95,8 @@ class PolicySimulatorTest {
     // --- Phone control tools ------------------------------------------------------------------
 
     @Test
-    fun sendingInWhatsAppAsksInEveryModeIncludingTurbo() {
-        val v = verdicts("screen_tap Send @com.whatsapp")
-        v.values.forEach { assertEquals(PolicyVerdict.ASKS, it) }
+    fun sendingInWhatsAppAsksInEveryModeButAutonomous() {
+        assertAsksExceptInAutonomous("screen_tap Send @com.whatsapp", PolicyVerdict.RUNS)
         assertTrue(PolicySimulator.evaluate("screen_tap Send @com.whatsapp")!!.reason.contains("Sends a message"))
     }
 
@@ -75,11 +107,11 @@ class PolicySimulatorTest {
     }
 
     @Test
-    fun readingAnOrdinaryScreenRunsInAutonomousAndAsksInSupervised() {
+    fun readingAnOrdinaryScreenRunsInBalancedAndAsksInSupervised() {
         val v = verdicts("screen_read @com.android.chrome")
-        assertEquals(PolicyVerdict.RUNS, v[SecurityPreset.AUTONOMOUS])
+        assertEquals(PolicyVerdict.RUNS, v[SecurityPreset.BALANCED])
         assertEquals(PolicyVerdict.ASKS, v[SecurityPreset.DEFAULT])
-        assertEquals(PolicyVerdict.RUNS, v[SecurityPreset.TURBO])
+        assertEquals(PolicyVerdict.RUNS, v[SecurityPreset.AUTONOMOUS])
     }
 
     @Test
@@ -92,14 +124,14 @@ class PolicySimulatorTest {
     @Test
     fun messengerReadingExplainsTheOnePerTaskApproval() {
         val r = PolicySimulator.evaluate("open_app com.whatsapp")!!
-        r.verdicts.forEach { assertEquals(PolicyVerdict.ASKS, it.verdict) }
+        assertAsksExceptInAutonomous("open_app com.whatsapp", PolicyVerdict.RUNS)
         assertNotNull(r.grantNote)
     }
 
     @Test
-    fun passwordTypingAndSettingsChangesAlwaysAsk() {
-        verdicts("screen_type hunter2 password=true @com.example.shop").values.forEach { assertEquals(PolicyVerdict.ASKS, it) }
-        verdicts("screen_tap Wi-Fi @com.android.settings").values.forEach { assertEquals(PolicyVerdict.ASKS, it) }
+    fun passwordTypingAndSettingsChangesAskInEveryModeButAutonomous() {
+        assertAsksExceptInAutonomous("screen_type hunter2 password=true @com.example.shop", PolicyVerdict.REFUSED)
+        assertAsksExceptInAutonomous("screen_tap Wi-Fi @com.android.settings", PolicyVerdict.RUNS)
     }
 
     @Test
@@ -124,18 +156,18 @@ class PolicySimulatorTest {
     }
 
     @Test
-    fun alarmsRunInAutonomousAndClipboardAsks() {
-        assertEquals(PolicyVerdict.RUNS, verdicts("set_alarm hour=7 minute=30")[SecurityPreset.AUTONOMOUS])
-        assertEquals(PolicyVerdict.ASKS, verdicts("clipboard get")[SecurityPreset.AUTONOMOUS])
+    fun alarmsRunInBalancedAndClipboardAsks() {
+        assertEquals(PolicyVerdict.RUNS, verdicts("set_alarm hour=7 minute=30")[SecurityPreset.BALANCED])
+        assertEquals(PolicyVerdict.ASKS, verdicts("clipboard get")[SecurityPreset.BALANCED])
         verdicts("open_url javascript:alert(1)").values.forEach { assertEquals(PolicyVerdict.BLOCKED, it) }
     }
 
     @Test
     fun privilegedShellIsSimulated() {
         val read = verdicts("privileged_shell settings get global airplane_mode_on")
-        assertEquals(PolicyVerdict.ASKS, read[SecurityPreset.AUTONOMOUS])
-        assertEquals(PolicyVerdict.RUNS, read[SecurityPreset.TURBO])
-        verdicts("privileged_shell pm uninstall com.example.game").values.forEach { assertEquals(PolicyVerdict.ASKS, it) }
+        assertEquals(PolicyVerdict.ASKS, read[SecurityPreset.BALANCED])
+        assertEquals(PolicyVerdict.RUNS, read[SecurityPreset.AUTONOMOUS])
+        assertAsksExceptInAutonomous("privileged_shell pm uninstall com.example.game", PolicyVerdict.REFUSED)
         verdicts("privileged_shell rm -rf /").values.forEach { assertEquals(PolicyVerdict.BLOCKED, it) }
     }
 }

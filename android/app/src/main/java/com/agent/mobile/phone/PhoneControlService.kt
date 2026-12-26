@@ -46,6 +46,12 @@ class PhoneControlService : AccessibilityService() {
         private const val GESTURE_GRACE_MS = 1_500L
         /** System back / home gestures start this close to the screen edge. */
         private const val EDGE_DP = 32
+        private const val DOUBLE_TAP_PRESS_MS = 50L
+        private const val DOUBLE_TAP_GAP_MS = 100L
+        private const val PINCH_MS = 400L
+        /** The overlay keeps the display on afterwards; this only bridges the time until it shows. */
+        private const val WAKE_LOCK_MS = 10_000L
+        private const val WAKE_WAIT_MS = 1_500L
         private val IGNORED_EVENT_PACKAGES = setOf("com.android.systemui")
 
         @Volatile
@@ -316,6 +322,49 @@ class PhoneControlService : AccessibilityService() {
         return gesture(path, if (longPress) 800L else 60L, x, y, x, y)
     }
 
+    /** Two quick taps on a point. */
+    suspend fun doubleTapAt(x: Int, y: Int): Boolean {
+        fun tap(startMs: Long) = GestureDescription.StrokeDescription(
+            Path().apply { moveTo(x.toFloat(), y.toFloat()) }, startMs, DOUBLE_TAP_PRESS_MS
+        )
+        return gesture(listOf(tap(0L), tap(DOUBLE_TAP_PRESS_MS + DOUBLE_TAP_GAP_MS)), 2 * DOUBLE_TAP_PRESS_MS + DOUBLE_TAP_GAP_MS, listOf(x to y))
+    }
+
+    /** Two fingers moving apart ([zoomIn]) or together around the middle of [area]. */
+    suspend fun pinch(area: Bounds, zoomIn: Boolean): Boolean {
+        val fingers = PinchGesture.of(area, zoomIn) ?: return false
+        val strokes = fingers.map { f ->
+            val path = Path().apply {
+                moveTo(f.startX.toFloat(), f.y.toFloat())
+                lineTo(f.endX.toFloat(), f.y.toFloat())
+            }
+            GestureDescription.StrokeDescription(path, 0L, PINCH_MS)
+        }
+        return gesture(strokes, PINCH_MS, fingers.flatMap { listOf(it.startX to it.y, it.endX to it.y) })
+    }
+
+    /**
+     * Lights up the display so a run can start working. Never when the lock screen is on: AMC does
+     * not operate it, so a bright display would only cost battery. Returns whether it is on.
+     */
+    suspend fun wakeDisplay(): Boolean {
+        if (isInteractive()) return true
+        if (isKeyguardLocked()) return false
+        val power = getSystemService(POWER_SERVICE) as PowerManager
+        try {
+            // The non-deprecated way needs an own activity, which would cover the app to operate.
+            @Suppress("DEPRECATION")
+            power.newWakeLock(PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP, "amc:phone-control")
+                .acquire(WAKE_LOCK_MS)
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not wake the display: ${e.message}")
+            return false
+        }
+        val deadline = SystemClock.uptimeMillis() + WAKE_WAIT_MS
+        while (!isInteractive() && SystemClock.uptimeMillis() < deadline) kotlinx.coroutines.delay(50)
+        return isInteractive()
+    }
+
     suspend fun swipe(x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Long): Boolean {
         // A start point at the very edge triggers the system back / home gesture instead.
         val screen = screenBounds()
@@ -333,18 +382,21 @@ class PhoneControlService : AccessibilityService() {
         return x.coerceIn(screen.left + edge, screen.right - edge) to y.coerceIn(screen.top, screen.bottom - edge)
     }
 
-    private suspend fun gesture(path: Path, durationMs: Long, x1: Int, y1: Int, x2: Int, y2: Int): Boolean {
+    private suspend fun gesture(path: Path, durationMs: Long, x1: Int, y1: Int, x2: Int, y2: Int): Boolean =
+        gesture(listOf(GestureDescription.StrokeDescription(path, 0L, durationMs)), durationMs, listOf(x1 to y1, x2 to y2))
+
+    /** [points] are the start and end points of all strokes; each must be on the screen and off AMC's overlay. */
+    private suspend fun gesture(strokes: List<GestureDescription.StrokeDescription>, durationMs: Long, points: List<Pair<Int, Int>>): Boolean {
         val screen = screenBounds()
-        if (!screen.contains(x1, y1) || !screen.contains(x2, y2)) return false
+        if (points.any { (x, y) -> !screen.contains(x, y) }) return false
         // Nothing is operated while the user decides on an approval, and never on the approval panel.
-        if (overlay.approvalPending || overlay.coversApproval(x1, y1) || overlay.coversApproval(x2, y2)) return false
+        if (overlay.approvalPending || points.any { (x, y) -> overlay.coversApproval(x, y) }) return false
         // The overlay must not catch the gesture (it would press Stop). If it could not be made
         // pass-through in time (main thread busy), the gesture is refused rather than risked.
-        val coversPill = overlay.covers(x1, y1) || overlay.covers(x2, y2)
+        val coversPill = points.any { (x, y) -> overlay.covers(x, y) }
         if (coversPill && !overlay.setPassThrough(true)) return false
         try {
-            val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs)
-            val description = GestureDescription.Builder().addStroke(stroke).build()
+            val description = GestureDescription.Builder().apply { strokes.forEach { addStroke(it) } }.build()
             // A real touch of the user cancels an injected gesture: try once more.
             repeat(2) { attempt ->
                 when (dispatchOnce(description, durationMs)) {

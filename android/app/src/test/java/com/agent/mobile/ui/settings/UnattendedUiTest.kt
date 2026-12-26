@@ -8,6 +8,8 @@ import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -40,17 +42,17 @@ class UnattendedUiTest {
         compose.onNodeWithText("Send messages", substring = true).assertExists()
         compose.onNodeWithText("Payments and purchases", substring = true).assertExists()
         compose.onNodeWithText("Banking, payment, password", substring = true).assertExists()
-        val keep = compose.onNodeWithText("Keep current mode").fetchSemanticsNode().boundsInRoot
-        val turnOn = compose.onNodeWithText("Turn on unattended mode").fetchSemanticsNode().boundsInRoot
+        val keep = compose.onNodeWithText("Keep asking me").fetchSemanticsNode().boundsInRoot
+        val turnOn = compose.onNodeWithText("Never ask").fetchSemanticsNode().boundsInRoot
         // Text bounds differ with the label; the buttons around them share width and height.
-        val keepButton = compose.onNodeWithText("Keep current mode").fetchSemanticsNode().parent!!.boundsInRoot
-        val onButton = compose.onNodeWithText("Turn on unattended mode").fetchSemanticsNode().parent!!.boundsInRoot
+        val keepButton = compose.onNodeWithText("Keep asking me").fetchSemanticsNode().parent!!.boundsInRoot
+        val onButton = compose.onNodeWithText("Never ask").fetchSemanticsNode().parent!!.boundsInRoot
         assertEquals(keepButton.width, onButton.width, 1f)
         assertEquals(keepButton.height, onButton.height, 1f)
         assertTrue(keep.height > 0 && turnOn.height > 0)
-        compose.onNodeWithText("Keep current mode").performClick()
+        compose.onNodeWithText("Keep asking me").performClick()
         assertEquals(1, declined)
-        compose.onNodeWithText("Turn on unattended mode").performClick()
+        compose.onNodeWithText("Never ask").performClick()
         assertEquals(1, accepted)
     }
 
@@ -62,13 +64,49 @@ class UnattendedUiTest {
             androidx.compose.foundation.layout.Column(
                 androidx.compose.ui.Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState())
             ) {
-                UnattendedSettingsPanel(s, onChange = { s = it; saved = it }, onTurnOff = {})
+                UnattendedSettingsPanel(s, onChange = { s = it; saved = it })
             }
         }
         compose.onNodeWithContentDescription("Phone calls: refused").performScrollTo().assertIsOff().performClick()
         assertTrue(saved!!.isAllowed(UnattendedCategory.CALLS))
         compose.onNodeWithContentDescription("Send messages: allowed").performScrollTo().assertIsOn().performClick()
         assertFalse(saved!!.isAllowed(UnattendedCategory.SEND_MESSAGES))
+    }
+
+    @Test
+    fun everythingCanBeAllowedAfterAConfirmationAndTakenBack() {
+        var s by mutableStateOf(UnattendedSettings())
+        compose.setContent {
+            androidx.compose.foundation.layout.Column(
+                androidx.compose.ui.Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState())
+            ) { UnattendedSettingsPanel(s, onChange = { s = it }) }
+        }
+        compose.onNodeWithText("Allow everything").performScrollTo().performClick()
+        compose.onNodeWithText("payments and purchases", substring = true).assertExists()
+        compose.onNodeWithText("Cancel").performClick()
+        assertFalse(s.allowsEverything)
+        compose.onNodeWithText("Allow everything").performScrollTo().performClick()
+        compose.onAllNodesWithText("Allow everything").onLast().performClick()
+        assertTrue(s.allowsEverything)
+        compose.onNodeWithText("Back to the recommended rules").performScrollTo().performClick()
+        assertEquals(UnattendedSettings().allowed, s.allowed)
+    }
+
+    @Test
+    fun autonomousIsConfirmedOnceAndDecliningKeepsAsking() {
+        val engine = com.agent.mobile.agent.AutonomousAgentEngine(
+            com.agent.mobile.data.network.TermuxBridgeClient(token = "offline"), headless = true
+        )
+        compose.setContent { com.agent.mobile.ui.settings.components.AutonomyConfirmation(engine) }
+        compose.onNodeWithText("Let AMC work without asking?").assertExists()
+        compose.onNodeWithText("Keep asking me").performClick()
+        assertEquals(com.agent.mobile.data.model.SecurityPreset.BALANCED, engine.securityPreset.value)
+        compose.onNodeWithText("Let AMC work without asking?").assertDoesNotExist()
+        engine.setSecurityPreset(com.agent.mobile.data.model.SecurityPreset.AUTONOMOUS)
+        compose.waitForIdle()
+        compose.onNodeWithText("Never ask").performClick()
+        assertTrue(engine.autonomyConfirmed.value)
+        compose.onNodeWithText("Let AMC work without asking?").assertDoesNotExist()
     }
 
     @Test

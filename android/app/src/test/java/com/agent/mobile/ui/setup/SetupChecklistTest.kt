@@ -1,5 +1,6 @@
 package com.agent.mobile.ui.setup
 
+import com.agent.mobile.core.termux.TermuxRunCommand
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -65,6 +66,23 @@ class SetupChecklistTest {
             assertTrue(setupStepHint(step).isNotBlank())
             assertTrue(setupStepAction(step).isNotBlank())
         }
+    }
+
+    @Test
+    fun theFirstTimeLineIsNeededUntilTermuxAcceptsCommands() {
+        fun facts(state: TermuxRunCommand.ExternalApps, connected: Boolean = false) =
+            nothing.copy(externalApps = state, bridgeConnected = connected)
+        assertTrue(needsFirstTimeCommand(facts(TermuxRunCommand.ExternalApps.UNKNOWN)))
+        assertTrue(needsFirstTimeCommand(facts(TermuxRunCommand.ExternalApps.REFUSED)))
+        assertFalse(needsFirstTimeCommand(facts(TermuxRunCommand.ExternalApps.ALLOWED)))
+        assertFalse("Connected by hand", needsFirstTimeCommand(facts(TermuxRunCommand.ExternalApps.UNKNOWN, connected = true)))
+    }
+
+    @Test
+    fun makersThatStopBackgroundAppsGetTheirOwnHint() {
+        assertTrue(makerBackgroundHint("HONOR")!!.contains("App launch"))
+        assertTrue(makerBackgroundHint("Xiaomi")!!.contains("Autostart"))
+        assertNull(makerBackgroundHint("Google"))
     }
 
     @Test

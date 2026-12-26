@@ -47,11 +47,11 @@ class AgentToolsExtrasTest {
             call(AgentTools.SEARCH_HISTORY, "query" to "x"),
             call(AgentTools.SEND_FILE, "path" to "photo.jpg")
         ).forEach {
-            assertFalse(it.name, CommandSecurityFilter.shouldRequireApproval(AgentTools.assess(it), SecurityPreset.AUTONOMOUS))
+            assertFalse(it.name, CommandSecurityFilter.shouldRequireApproval(AgentTools.assess(it), SecurityPreset.BALANCED))
         }
         assertTrue(
             CommandSecurityFilter.shouldRequireApproval(
-                AgentTools.assess(call(AgentTools.SEND_FILE, "path" to "~/.ssh/id_rsa")), SecurityPreset.AUTONOMOUS
+                AgentTools.assess(call(AgentTools.SEND_FILE, "path" to "~/.ssh/id_rsa")), SecurityPreset.BALANCED
             )
         )
     }

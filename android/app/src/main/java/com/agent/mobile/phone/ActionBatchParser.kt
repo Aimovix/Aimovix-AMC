@@ -34,9 +34,9 @@ object ActionBatchParser {
 
     /** Fields each action may carry (anything else is ignored). */
     private val FIELDS = mapOf(
-        "tap" to listOf("target", "x", "y", "long_press"),
+        "tap" to listOf("target", "x", "y", "long_press", "double_tap"),
         "type" to listOf("text", "target", "submit"),
-        "scroll" to listOf("direction", "target"),
+        "scroll" to listOf("direction", "target", "until"),
         "swipe" to listOf("x1", "y1", "x2", "y2", "duration_ms"),
         "global" to listOf("action"),
         "wait_for" to listOf("text", "timeout_seconds", "gone")

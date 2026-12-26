@@ -447,7 +447,7 @@ class TelegramGateway(
                 }
                 // Unattended runs: what the fixed rules refused and why the run ended.
                 if (result.autoDenied.isNotEmpty()) {
-                    append("\n\nRefused by the unattended rules (${result.autoDenied.size}): ")
+                    append("\n\nRefused by your rules (${result.autoDenied.size}): ")
                     append(result.autoDenied.take(3).joinToString("; ") { it.take(160) })
                 }
                 result.limitReached?.let { append("\n\nRun ended: limit reached ($it).") }

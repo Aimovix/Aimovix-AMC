@@ -31,7 +31,7 @@ object SecurityFloor {
     private val READ_ONLY_PM = setOf("list", "path", "dump", "resolve-activity", "query-activities", "has-feature")
 
     private fun blocked(rule: String, reason: String) =
-        SecurityAssessment(RiskLevel.BLOCKED, "Unattended floor: $reason") to "$RULE_PREFIX$rule"
+        SecurityAssessment(RiskLevel.BLOCKED, "Never done without supervision: $reason") to "$RULE_PREFIX$rule"
 
     /**
      * Returns the blocking assessment and its rule id when [call] hits the floor in unattended
@@ -44,7 +44,7 @@ object SecurityFloor {
             AgentTools.EXECUTE_COMMAND, AgentTools.JOB_START -> {
                 val cmd = a["command"].orEmpty()
                 if (OWN_PACKAGE.containsMatchIn(cmd) || OWN_DATA_DIR.containsMatchIn(cmd)) {
-                    return blocked("amc_self", "commands that address AMC itself (its app, data or settings) are never run unattended.")
+                    return blocked("amc_self", "commands that address AMC itself (its app, data or settings) are never run.")
                 }
             }
             AgentTools.READ_FILE, AgentTools.WRITE_FILE, AgentTools.EDIT_FILE, AgentTools.SEND_FILE -> {
@@ -59,13 +59,13 @@ object SecurityFloor {
                 val sub = tokens.getOrNull(1).orEmpty()
                 val touchesSelf = tokens.any { OWN_PACKAGE.containsMatchIn(it) }
                 if (touchesSelf && !(bin == "pm" && sub in READ_ONLY_PM) && bin != "dumpsys") {
-                    return blocked("amc_self", "AMC's own app, permissions and settings are never changed unattended.")
+                    return blocked("amc_self", "AMC's own app, permissions and settings are never changed.")
                 }
                 if (bin == "settings" && sub in setOf("put", "delete", "reset")) {
                     val namespace = tokens.getOrNull(2).orEmpty()
                     val key = tokens.getOrNull(3).orEmpty()
                     if (namespace == "secure" || SECURITY_SETTING_KEY.containsMatchIn(key)) {
-                        return blocked("security_settings", "Android security settings are never changed unattended.")
+                        return blocked("security_settings", "Android security settings are never changed.")
                     }
                 }
             }

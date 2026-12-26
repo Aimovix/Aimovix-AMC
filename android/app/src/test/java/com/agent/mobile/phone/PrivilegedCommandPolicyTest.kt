@@ -29,12 +29,16 @@ class PrivilegedCommandPolicyTest {
     }
 
     @Test
-    fun readingIsHighRiskAndAsksInAutonomousButRunsInTurbo() {
+    fun readingIsHighRiskAndAsksInBalancedButRunsInAutonomous() {
         val a = assess("settings get global airplane_mode_on")
         assertEquals(RiskLevel.HIGH, a.level)
         assertFalse(a.alwaysConfirm)
-        assertTrue(CommandSecurityFilter.shouldRequireApproval(a, SecurityPreset.AUTONOMOUS))
-        assertFalse(CommandSecurityFilter.shouldRequireApproval(a, SecurityPreset.TURBO))
+        assertTrue(CommandSecurityFilter.shouldRequireApproval(a, SecurityPreset.BALANCED))
+        val call = com.agent.mobile.data.model.ToolCall(
+            name = com.agent.mobile.agent.PhoneTools.PRIVILEGED_SHELL, arguments = mapOf("command" to "settings get global airplane_mode_on")
+        )
+        val verdict = com.agent.mobile.unattended.UnattendedPolicy.verdict(call, a, com.agent.mobile.unattended.UnattendedSettings())
+        assertTrue(verdict == null || verdict.allowed)
         assertEquals(RiskLevel.HIGH, assess("dumpsys battery").level)
         assertEquals(RiskLevel.HIGH, assess("pm list packages").level)
     }

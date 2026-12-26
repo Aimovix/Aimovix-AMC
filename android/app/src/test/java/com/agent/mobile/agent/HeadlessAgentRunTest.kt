@@ -265,7 +265,7 @@ class HeadlessAgentRunTest {
         toolCall("call_1", "send_file", JSONObject().put("path", "~/report.pdf"))
         reply("Could not send the file.")
         val e = engine()
-        e.setSecurityPreset(SecurityPreset.TURBO)
+        e.setSecurityPreset(SecurityPreset.AUTONOMOUS)
         val result = e.runHeadless(title = "t", prompt = "send report", mode = RunMode.REMOTE)
         assertEquals("Could not send the file.", result.summary)
         val tool = e.messages.value.first { it.role == MessageRole.TOOL }

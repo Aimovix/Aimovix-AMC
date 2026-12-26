@@ -217,7 +217,7 @@ object PhoneToolPolicy {
             PhoneTools.PRIVILEGED_SHELL -> PrivilegedCommandPolicy.assess(call.arguments["command"].orEmpty(), ctx)
             PhoneTools.OPEN_APP -> assessOpenApp(a["name"].orEmpty(), ctx)
             PhoneTools.SCREEN_GLOBAL -> assessGlobal(a["action"].orEmpty().trim().lowercase(), ctx)
-            PhoneTools.SCREEN_TAP, PhoneTools.SCREEN_TYPE, PhoneTools.SCREEN_SCROLL, PhoneTools.SCREEN_SWIPE ->
+            PhoneTools.SCREEN_TAP, PhoneTools.SCREEN_TYPE, PhoneTools.SCREEN_SCROLL, PhoneTools.SCREEN_SWIPE, PhoneTools.SCREEN_ZOOM ->
                 assessScreenAction(call, ctx)
             PhoneTools.SCREEN_BATCH -> assessBatch(call, ctx)
             else -> blocked("Unknown phone tool '${call.name}'.")
@@ -332,13 +332,21 @@ object PhoneToolPolicy {
             PhoneTools.OPEN_SETTINGS -> {
                 val page = a["page"].orEmpty().trim().lowercase()
                 if (page !in SystemIntentSpecs.SETTINGS_PAGES) blocked("Unknown or not allowed settings page '$page'.")
-                else low("Opens the $page settings page (changes there always ask)")
+                else low("Opens the $page settings page (changes there are checked separately)")
             }
             PhoneTools.CLIPBOARD -> when (a["action"].orEmpty().trim().lowercase()) {
                 "get" -> SecurityAssessment(RiskLevel.HIGH, "Reads the clipboard (it can contain passwords or private data)")
                 "set" -> if (a["text"] == null) blocked("Text is required for action=set.")
                 else SecurityAssessment(RiskLevel.HIGH, "Replaces the clipboard content")
                 else -> blocked("action must be get or set.")
+            }
+            PhoneTools.DEVICE_STATUS -> low("Reads battery, network, storage and volume")
+            PhoneTools.DEVICE_CONTROL -> when (val spec = DeviceControlSpec.parse(a)) {
+                is DeviceControlSpec.Action.Invalid -> blocked(spec.reason)
+                is DeviceControlSpec.Action.Volume, is DeviceControlSpec.Action.VolumeStep -> medium("Changes the volume")
+                is DeviceControlSpec.Action.Ringer -> medium("Sets the ringer to ${spec.mode.name.lowercase()}")
+                is DeviceControlSpec.Action.Media -> medium("Controls the music playback")
+                is DeviceControlSpec.Action.Flashlight -> medium("Turns the flashlight ${if (spec.on) "on" else "off"}")
             }
             PhoneTools.USAGE_STATS -> medium("Reads which apps you used and for how long")
             else -> blocked("Unknown tool '${call.name}'.")
@@ -357,8 +365,8 @@ object PhoneToolPolicy {
         if (pkg == ctx.ownPackage) return low("Opens AMC")
         return when (val kind = appKind(pkg, label, ctx.ownPackage)) {
             in PRIVATE_KINDS -> privateRead(kind, pkg, label)
-            AppKind.SYSTEM_SETTINGS -> medium("Opens system settings (changes there always ask)")
-            AppKind.INSTALLER -> medium("Opens an app store (installs and purchases always ask)")
+            AppKind.SYSTEM_SETTINGS -> medium("Opens system settings (changes there are checked separately)")
+            AppKind.INSTALLER -> medium("Opens an app store (installs and purchases are checked separately)")
             else -> medium("Opens $label")
         }
     }
@@ -426,6 +434,9 @@ object PhoneToolPolicy {
             PhoneTools.SCREEN_SWIPE -> if (listOf("x1", "y1", "x2", "y2").any { a[it]?.trim()?.toDoubleOrNull() == null }) {
                 return blocked("x1, y1, x2 and y2 are required.")
             }
+            PhoneTools.SCREEN_ZOOM -> if (a["direction"].orEmpty().trim().lowercase() !in setOf("in", "out")) {
+                return blocked("Direction must be in or out.")
+            }
         }
         hardBlock(ctx)?.let { return it }
 
@@ -453,7 +464,8 @@ object PhoneToolPolicy {
         }
         if (category != null) return confirm("${category.reason} (in $name: \"${target?.label.orEmpty().take(60)}\")")
 
-        val modifies = call.name != PhoneTools.SCREEN_SCROLL
+        val doubleTap = !longPress && PhoneTools.isTrue(a["double_tap"])
+        val modifies = call.name != PhoneTools.SCREEN_SCROLL && call.name != PhoneTools.SCREEN_ZOOM
         when (kind) {
             AppKind.SYSTEM_SETTINGS, AppKind.SYSTEM_UI -> if (modifies) {
                 return confirm("Changes system settings or a system dialog ($name)")
@@ -471,15 +483,25 @@ object PhoneToolPolicy {
                 if (call.name == PhoneTools.SCREEN_TAP && longPress) {
                     return confirm("Long-presses in $name (opens actions such as delete or forward)")
                 }
+                if (call.name == PhoneTools.SCREEN_TAP && doubleTap) {
+                    return confirm("${ActionCategory.SEND.reason}: double-taps in $name (this can send a reaction)")
+                }
                 return privateRead(kind, pkg, name)
             }
             else -> Unit
         }
         return when (call.name) {
             PhoneTools.SCREEN_SCROLL -> low("Scrolls in $name")
+            PhoneTools.SCREEN_ZOOM -> low("Zooms in $name")
             PhoneTools.SCREEN_TYPE -> medium("Types text in $name")
             PhoneTools.SCREEN_SWIPE -> medium("Swipes in $name")
-            else -> medium(if (longPress) "Long-presses an element in $name" else "Taps an element in $name")
+            else -> medium(
+                when {
+                    longPress -> "Long-presses an element in $name"
+                    doubleTap -> "Double-taps an element in $name"
+                    else -> "Taps an element in $name"
+                }
+            )
         }
     }
 }

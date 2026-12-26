@@ -44,6 +44,10 @@ class AndroidPhoneController(
         /** A capture is reused while the app sent no event since and it is younger than this. */
         private const val CAPTURE_REUSE_MS = 4_000L
         private const val RESTORE_WAIT_MS = 3_000L
+        private const val OPEN_WAIT_MS = 3_000L
+        private const val SCROLL_SETTLE_MS = 800L
+        /** screen_scroll with "until": how far one call scrolls at most. */
+        private const val MAX_SCROLLS = 15
 
         /** Identity of an action's target: package, label and view id. Approval covers exactly this. */
         fun fingerprint(pkg: String?, target: TargetInfo?): String? =
@@ -58,6 +62,8 @@ class AndroidPhoneController(
         @Volatile var modelSnapshot: ScreenSnapshot? = null
         /** [modelSnapshot] at the start of the current model turn (all calls of a turn use it). */
         @Volatile var turnSnapshot: ScreenSnapshot? = null
+        /** The run has used the screen before (only its first use may light up a dark display). */
+        @Volatile var usedScreen = false
     }
 
     private val runs = ConcurrentHashMap<String, RunState>()
@@ -94,6 +100,7 @@ class AndroidPhoneController(
     private val pm: PackageManager get() = context.packageManager
 
     private val intents by lazy { SystemIntents(context, ::labelOf) }
+    private val device by lazy { DeviceControls(context) }
 
     // -------------------------------------------------------------------------------------------
     // PhoneController
@@ -207,7 +214,8 @@ class AndroidPhoneController(
                     if (call.name in PhoneTools.SCREEN_TOOLS) {
                         lease.acquire(runId)?.let { return@withLock PhoneActionResult(it, ok = false, transient = true) }
                     }
-                    executeLocked(call, grants, expected, approved, run(runId))
+                    if (call.name in PhoneTools.OPENS_SCREEN) openScreen(call, mode, grants, runId)
+                    else executeLocked(call, grants, expected, approved, run(runId))
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -235,10 +243,8 @@ class AndroidPhoneController(
         if (call.name in PhoneTools.NOTIFICATION_TOOLS) return notificationTool(call, grants, state)
         when (call.name) {
             PhoneTools.SET_ALARM -> return intents.setAlarm(a)
-            PhoneTools.CALENDAR_ADD -> return intents.addCalendarEvent(a)
-            PhoneTools.SHARE_TEXT -> return intents.share(a)
-            PhoneTools.OPEN_URL -> return intents.openUrl(a["url"].orEmpty())
-            PhoneTools.OPEN_SETTINGS -> return intents.openSettings(a["page"].orEmpty(), a["package"])
+            PhoneTools.DEVICE_STATUS -> return device.status()
+            PhoneTools.DEVICE_CONTROL -> return device.control(a)
             PhoneTools.CLIPBOARD -> return intents.clipboard(a)
             PhoneTools.USAGE_STATS -> return intents.usage(a)
             PhoneTools.PRIVILEGED_SHELL -> return privilegedShell(a["command"].orEmpty())
@@ -247,8 +253,11 @@ class AndroidPhoneController(
             ?: return fail("Phone control is off. Ask the user to enable \"AMC Phone Control\" in AMC → Setup (Android accessibility settings).")
 
         if (call.name in PhoneTools.SCREEN_TOOLS) {
-            // A dark display is not the agent's fault: nothing to read or tap until the user wakes it.
-            if (!svc.isInteractive()) {
+            // A run may light up the display when it starts using the screen. Later a dark display means
+            // that the user switched it off: nothing to read or tap until they wake it.
+            val firstUse = !state.usedScreen
+            state.usedScreen = true
+            if (!svc.isInteractive() && !(firstUse && svc.wakeDisplay())) {
                 return PhoneActionResult("The display is off. Nothing was done; wait until the user turns the screen on.", ok = false, transient = true)
             }
         }
@@ -261,10 +270,11 @@ class AndroidPhoneController(
 
         return when (call.name) {
             PhoneTools.SCREEN_READ -> observe(svc, grants, state, headline = null, settle = false, filter = a["filter"])
-            PhoneTools.SCREEN_TAP -> single(svc, grants, state, doTap(svc, a, state))
+            PhoneTools.SCREEN_TAP -> tap(svc, a, grants, state)
             PhoneTools.SCREEN_TYPE -> single(svc, grants, state, doType(svc, a, state), AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED)
             PhoneTools.SCREEN_SCROLL -> scroll(svc, a, grants, state)
             PhoneTools.SCREEN_SWIPE -> single(svc, grants, state, doSwipe(svc, a))
+            PhoneTools.SCREEN_ZOOM -> single(svc, grants, state, doZoom(svc, a, state))
             PhoneTools.SCREEN_GLOBAL -> single(svc, grants, state, doGlobal(svc, a))
             PhoneTools.OPEN_APP -> openApp(svc, a["name"].orEmpty(), grants, state)
             PhoneTools.WAIT_FOR -> waitFor(svc, call, grants, state)
@@ -275,7 +285,9 @@ class AndroidPhoneController(
         }
     }
 
-    private val GUARDED_TOOLS = setOf(PhoneTools.SCREEN_TAP, PhoneTools.SCREEN_TYPE, PhoneTools.SCREEN_SCROLL, PhoneTools.SCREEN_SWIPE)
+    private val GUARDED_TOOLS = setOf(
+        PhoneTools.SCREEN_TAP, PhoneTools.SCREEN_TYPE, PhoneTools.SCREEN_SCROLL, PhoneTools.SCREEN_SWIPE, PhoneTools.SCREEN_ZOOM
+    )
 
     /**
      * The approval was for the app (and element) that was in front then; never act on a different
@@ -349,15 +361,59 @@ class AndroidPhoneController(
         is Act.Done -> observe(svc, grants, state, act.headline, expectEvent = expectEvent)
     }
 
+    /**
+     * Links, settings pages, the share sheet and new calendar events: the tool opens them, and with
+     * phone control allowed in this run it also returns the screen that opened, like open_app.
+     */
+    private suspend fun openScreen(call: ToolCall, mode: RunMode, grants: Set<String>, runId: String): PhoneActionResult {
+        val a = call.arguments
+        val svc = PhoneControlService.instance
+        val mayRead = mode != RunMode.SUBAGENT && PhoneTools.SCREEN_READ !in excludedTools(mode)
+        val state = run(runId)
+        if (svc != null && mayRead && !state.usedScreen) {
+            state.usedScreen = true
+            svc.wakeDisplay()
+        }
+        val before = svc?.activePackage()
+        val startedAt = SystemClock.uptimeMillis()
+        val opened = when (call.name) {
+            PhoneTools.CALENDAR_ADD -> intents.addCalendarEvent(a)
+            PhoneTools.SHARE_TEXT -> intents.share(a)
+            PhoneTools.OPEN_URL -> intents.openUrl(a["url"].orEmpty())
+            else -> intents.openSettings(a["page"].orEmpty(), a["package"])
+        }
+        if (!opened.ok || svc == null || !mayRead || lease.acquire(runId) != null) return opened
+        cache = null
+        fun appeared() = svc.activePackage() != before || svc.lastEventAt(AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) >= startedAt
+        while (SystemClock.uptimeMillis() - startedAt < OPEN_WAIT_MS && !appeared()) delay(100)
+        return observe(svc, grants, state, opened.text)
+    }
+
+    private suspend fun tap(svc: PhoneControlService, a: Map<String, String>, grants: Set<String>, state: RunState): PhoneActionResult {
+        val before = captureCached(svc)?.snapshot?.text
+        val act = doTap(svc, a, state)
+        val result = single(svc, grants, state, act)
+        // Only when the same screen is really returned (not after a private or unavailable one).
+        val unchanged = act is Act.Done && result.ok && before != null && result.text.endsWith(before)
+        return if (!unchanged) result else result.copy(
+            text = result.text.replaceFirst(
+                (act as Act.Done).headline,
+                act.headline + " The screen has not changed so far: it is still loading (use wait_for), or the tap had no effect."
+            )
+        )
+    }
+
     internal suspend fun doTap(svc: PhoneControlService, a: Map<String, String>, state: RunState): Act {
         val longPress = PhoneTools.isTrue(a["long_press"])
         val target = a["target"]?.trim().orEmpty()
-        val verb = if (longPress) "Long-pressed" else "Tapped"
+        val doubleTap = !longPress && PhoneTools.isTrue(a["double_tap"])
+        val verb = if (longPress) "Long-pressed" else if (doubleTap) "Double-tapped" else "Tapped"
+        suspend fun touch(x: Int, y: Int) = if (doubleTap) svc.doubleTapAt(x, y) else svc.tapAt(x, y, longPress)
         if (target.isEmpty()) {
             val x = a["x"]?.trim()?.toDoubleOrNull()?.toInt() ?: return Act.Failed("x and y are required without a target.")
             val y = a["y"]?.trim()?.toDoubleOrNull()?.toInt() ?: return Act.Failed("x and y are required without a target.")
             cache = null
-            if (!svc.tapAt(x, y, longPress)) return Act.Failed("The tap at $x,$y could not be performed (outside the screen, on the AMC overlay, or cancelled).")
+            if (!touch(x, y)) return Act.Failed("The tap at $x,$y could not be performed (outside the screen, on the AMC overlay, or cancelled).")
             return Act.Done("$verb at $x,$y.")
         }
         val fresh = captureCached(svc) ?: return Act.Failed("The screen content is not available.")
@@ -367,8 +423,8 @@ class AndroidPhoneController(
         val node = fresh.node(clickEl)
         val actionable = if (longPress) clickEl.node.longClickable else clickEl.node.clickable
         cache = null
-        var done = node != null && actionable && svc.click(node, longPress)
-        if (!done) done = svc.tapAt(el.node.bounds.centerX, el.node.bounds.centerY, longPress)
+        var done = node != null && actionable && !doubleTap && svc.click(node, longPress)
+        if (!done) done = touch(el.node.bounds.centerX, el.node.bounds.centerY)
         if (!done) return Act.Failed("Could not tap ${describe(el)}.")
         return Act.Done("$verb ${describe(el)}.")
     }
@@ -420,7 +476,28 @@ class AndroidPhoneController(
         }
     }
 
+    /** Scrolls once, or with "until" until that text is on the screen, the list ends or [MAX_SCROLLS] is reached. */
     internal suspend fun doScroll(svc: PhoneControlService, a: Map<String, String>, state: RunState): Act {
+        val until = a["until"]?.trim().orEmpty()
+        if (until.isEmpty()) return scrollOnce(svc, a, state)
+        val direction = a["direction"].orEmpty().trim().lowercase()
+        var screen = captureCached(svc)?.snapshot ?: return Act.Failed("The screen content is not available.")
+        if (ElementMatcher.findByText(screen, until) != null) return Act.Done("\"$until\" is already on the screen.")
+        val app = svc.activePackage()
+        repeat(MAX_SCROLLS) { done ->
+            val startedAt = SystemClock.uptimeMillis()
+            (scrollOnce(svc, a, state) as? Act.Failed)?.let { return it }
+            settle(svc, startedAt, capMs = SCROLL_SETTLE_MS)
+            if (svc.isKeyguardLocked() || svc.activePackage() != app) return Act.Failed("Another screen came to the front while scrolling.")
+            val now = captureCached(svc)?.snapshot ?: return Act.Failed("The screen content is not available.")
+            if (ElementMatcher.findByText(now, until) != null) return Act.Done("Scrolled $direction ${done + 1}x: \"$until\" is on the screen now.")
+            if (now.text == screen.text) return Act.Failed("\"$until\" was not found: the end of the list is reached. Try the other direction or a search field.")
+            screen = now
+        }
+        return Act.Failed("\"$until\" was not found after $MAX_SCROLLS scrolls. The list goes on; call this again to continue, or use a search field.")
+    }
+
+    private suspend fun scrollOnce(svc: PhoneControlService, a: Map<String, String>, state: RunState): Act {
         val direction = a["direction"].orEmpty().trim().lowercase()
         val fresh = captureCached(svc) ?: return Act.Failed("The screen content is not available.")
         val container = a["target"]?.takeIf { it.isNotBlank() }?.let { locate(it, fresh.snapshot, state) }
@@ -451,6 +528,19 @@ class AndroidPhoneController(
         return if (ok) Act.Done("Swiped.") else Act.Failed("The swipe could not be performed (outside the screen, on the AMC overlay, or cancelled).")
     }
 
+    private suspend fun doZoom(svc: PhoneControlService, a: Map<String, String>, state: RunState): Act {
+        val zoomIn = a["direction"].orEmpty().trim().equals("in", ignoreCase = true)
+        val target = a["target"]?.trim().orEmpty()
+        val area = if (target.isEmpty()) svc.screenBounds() else {
+            val fresh = captureCached(svc) ?: return Act.Failed("The screen content is not available.")
+            locate(target, fresh.snapshot, state)?.node?.bounds
+                ?: return Act.Failed("No element \"$target\" on the screen now. Read the screen again.")
+        }
+        cache = null
+        return if (svc.pinch(area, zoomIn)) Act.Done("Zoomed ${if (zoomIn) "in" else "out"}.")
+        else Act.Failed("The zoom gesture could not be performed (area too small, on the AMC overlay, or cancelled).")
+    }
+
     internal fun doGlobal(svc: PhoneControlService, a: Map<String, String>): Act {
         val action = a["action"].orEmpty().trim().lowercase()
         cache = null
@@ -460,7 +550,10 @@ class AndroidPhoneController(
     private suspend fun scroll(svc: PhoneControlService, a: Map<String, String>, grants: Set<String>, state: RunState): PhoneActionResult {
         val before = captureCached(svc)?.snapshot?.text
         val direction = a["direction"].orEmpty().trim().lowercase()
-        val result = single(svc, grants, state, doScroll(svc, a, state))
+        val act = doScroll(svc, a, state)
+        // Not found is a failure, but the model needs to see where the list ended.
+        if (act is Act.Failed && !a["until"].isNullOrBlank()) return observe(svc, grants, state, act.reason, settle = false).copy(ok = false)
+        val result = single(svc, grants, state, act)
         return if (result.ok && before != null && state.modelSnapshot?.text == before) {
             result.copy(text = result.text.replaceFirst("Scrolled $direction.", "Scrolled $direction, but the screen did not change (end of the list?)."))
         } else result
