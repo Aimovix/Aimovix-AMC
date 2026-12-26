@@ -57,7 +57,9 @@ fi
 # Only apps holding the user-granted RUN_COMMAND permission can use it. Opt out with AMC_ALLOW_EXTERNAL_APPS=0.
 if [ "${AMC_ALLOW_EXTERNAL_APPS:-1}" = "1" ]; then
     mkdir -p "$HOME/.termux"
-    if ! grep -qE '^[[:space:]]*allow-external-apps[[:space:]]*=[[:space:]]*true' "$HOME/.termux/termux.properties" 2>/dev/null; then
+    # The last entry counts, so an older "= false" further down must not win.
+    if ! grep -E '^[[:space:]]*allow-external-apps[[:space:]]*=' "$HOME/.termux/termux.properties" 2>/dev/null |
+        tail -n 1 | grep -qE '=[[:space:]]*true[[:space:]]*$'; then
         printf '\n# Lets the AMC app start the bridge and pair itself (Termux RUN_COMMAND).\nallow-external-apps = true\n' >> "$HOME/.termux/termux.properties"
     fi
     command -v termux-reload-settings >/dev/null 2>&1 && termux-reload-settings >/dev/null 2>&1 || true

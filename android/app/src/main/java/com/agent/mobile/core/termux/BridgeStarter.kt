@@ -20,8 +20,13 @@ class BridgeStarter(
     @Volatile
     private var lastStartAt = 0L
 
-    /** True when AMC can start the bridge itself. */
-    fun canAutoStart(): Boolean = TermuxRunCommand.availability(appContext) == TermuxRunCommand.Availability.READY
+    /**
+     * True when AMC can start the bridge itself. After Termux refused once ("allow-external-apps"
+     * is off), it is not asked again on its own: every try shows an error notification in Termux.
+     * Pairing in Setup clears that.
+     */
+    fun canAutoStart(): Boolean = TermuxRunCommand.availability(appContext) == TermuxRunCommand.Availability.READY &&
+        TermuxRunCommand.externalApps(appContext) != TermuxRunCommand.ExternalApps.REFUSED
 
     /**
      * Starts the bridge if it seems down (at most every [MIN_INTERVAL_MS]) and reconnects.
@@ -47,7 +52,8 @@ class BridgeStarter(
         if (bridge.connectionStatus.value is ConnectionStatus.Disconnected) bridge.connect(token)
         // Give an already running bridge a moment before starting anything.
         if (bridge.awaitConnected(2_000L)) return true
-        if (kick(bridge)) {
+        // Without a token the app was never paired: the bridge would refuse it anyway.
+        if (token.isNotBlank() && kick(bridge)) {
             delay(1_500L)
             bridge.reconnectIfDisconnected(force = true)
         }

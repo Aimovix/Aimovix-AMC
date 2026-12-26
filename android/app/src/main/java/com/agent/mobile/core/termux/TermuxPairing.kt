@@ -27,8 +27,8 @@ object TermuxPairing {
         }
         if (result.errCode != -1) {
             val reason = result.errMessage.ifBlank { "error ${result.errCode}" }.take(300)
-            return if (reason.contains("allow-external-apps", ignoreCase = true)) {
-                Outcome.NeedsExternalApps("Termux refused: $reason")
+            return if (TermuxRunCommand.isExternalAppsRefusal(result)) {
+                Outcome.NeedsExternalApps("Termux still blocks other apps. Paste the line in Termux, press Enter, then come back.")
             } else {
                 Outcome.Failed("Termux refused: $reason")
             }

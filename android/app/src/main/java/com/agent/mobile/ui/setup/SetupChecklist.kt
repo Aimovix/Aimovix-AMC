@@ -61,7 +61,9 @@ data class SetupFacts(
     val amcBatteryUnrestricted: Boolean = true,
     /** Android 12+ kills Termux's child processes unless the phantom process killer is off. */
     val phantomKillerApplies: Boolean = false,
-    val phantomKillerHandled: Boolean = false
+    val phantomKillerHandled: Boolean = false,
+    /** Whether Termux accepts commands from AMC. It refuses until the user allowed it once in Termux. */
+    val externalApps: TermuxRunCommand.ExternalApps = TermuxRunCommand.ExternalApps.ALLOWED
 )
 
 data class SetupItem(val step: SetupStep, val done: Boolean, val optional: Boolean = false)
@@ -82,6 +84,31 @@ fun setupItems(facts: SetupFacts): List<SetupItem> = listOf(
     SetupItem(SetupStep.AMC_BACKGROUND, facts.amcBatteryUnrestricted),
     SetupItem(SetupStep.PAIRED, facts.bridgeConnected)
 )
+
+/** True while the pairing step first needs the one line pasted into Termux. */
+fun needsFirstTimeCommand(facts: SetupFacts): Boolean =
+    !facts.bridgeConnected && facts.externalApps != TermuxRunCommand.ExternalApps.ALLOWED
+
+const val FIRST_TIME_HINT =
+    "Only once: Termux lets no other app in until you allow it. Copy this line, paste it in Termux (long press, Paste) and " +
+        "press Enter. It allows AMC and installs the bridge, which takes a few minutes. When it says \"Setup complete\", come " +
+        "back: AMC then pairs by itself."
+
+/**
+ * Many makers stop background apps on their own, on top of Android's battery setting. Names the
+ * setting to search for, or null when the maker has none that matters.
+ */
+fun makerBackgroundHint(manufacturer: String = android.os.Build.MANUFACTURER.orEmpty()): String? {
+    val setting = when (manufacturer.trim().lowercase()) {
+        "honor", "huawei" -> "\"App launch\", set Termux and AMC to manual and switch on all three options"
+        "xiaomi", "redmi", "poco" -> "\"Autostart\" and allow it for Termux and AMC"
+        "oppo", "realme", "oneplus" -> "\"Auto launch\" and allow it for Termux and AMC"
+        "vivo", "iqoo" -> "\"Autostart\" and allow it for Termux and AMC"
+        "samsung" -> "\"Never auto sleeping apps\" and add Termux and AMC"
+        else -> return null
+    }
+    return "On this phone also search the Android settings for $setting. Otherwise the phone stops them in the background."
+}
 
 /** The first step that is still open. The screen opens its row and offers its action. */
 fun nextSetupStep(items: List<SetupItem>): SetupStep? = items.firstOrNull { !it.done }?.step
@@ -162,7 +189,7 @@ fun setupStepHint(step: SetupStep): String = when (step) {
         "Lets the agent see the app in front and tap, type and scroll for you, only during tasks you give it. " +
             "You will see what it can read and do before Android's settings open."
     SetupStep.NOTIFICATIONS ->
-        "Lets the agent read, open and answer notifications when a task needs it. Answering always asks you first."
+        "Lets the agent read, open and answer notifications when a task needs it. Answering asks you first, except in Autonomous."
     SetupStep.USAGE_STATS -> "Optional. Lets the agent tell you which apps you used and for how long."
     SetupStep.SHIZUKU -> shizukuHint(ShizukuShell.Status.NOT_INSTALLED)
     SetupStep.PHANTOM_KILLER ->
@@ -206,7 +233,8 @@ fun readSetupFacts(context: Context, bridgeConnected: Boolean): SetupFacts = Set
     shizuku = ShizukuShell.status(context),
     amcBatteryUnrestricted = TermuxBridgeClient.isIgnoringBatteryOptimizations(context, context.packageName),
     phantomKillerApplies = com.agent.mobile.core.termux.PhantomProcessKiller.applies(),
-    phantomKillerHandled = com.agent.mobile.core.termux.PhantomProcessKiller.isHandled(context)
+    phantomKillerHandled = com.agent.mobile.core.termux.PhantomProcessKiller.isHandled(context),
+    externalApps = TermuxRunCommand.externalApps(context)
 )
 
 private fun isPackageInstalled(context: Context, packageName: String): Boolean = try {
@@ -228,7 +256,9 @@ fun SetupChecklist(
     onAction: (SetupStep) -> Unit,
     onInstallBridge: () -> Unit,
     onContinueToChat: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    /** Pairs at once, for a Termux that was already prepared. */
+    onPairNow: () -> Unit = { onAction(SetupStep.PAIRED) }
 ) {
     val steps = setupItems(facts)
     val next = nextSetupStep(steps)
@@ -257,6 +287,7 @@ fun SetupChecklist(
             Spacer(modifier = Modifier.height(4.dp))
             steps.forEachIndexed { index, item ->
                 val isNext = item.step == next
+                val firstTime = item.step == SetupStep.PAIRED && needsFirstTimeCommand(facts)
                 SetupRow(
                     number = index + 1,
                     item = item,
@@ -264,7 +295,17 @@ fun SetupChecklist(
                     busy = busy && isNext,
                     notice = if (isNext) notice else null,
                     onAction = { onAction(item.step) },
-                    onInstallBridge = onInstallBridge
+                    onInstallBridge = onInstallBridge,
+                    hint = when {
+                        firstTime -> FIRST_TIME_HINT
+                        item.step == SetupStep.BACKGROUND || item.step == SetupStep.AMC_BACKGROUND ->
+                            listOfNotNull(setupStepHint(item.step), makerBackgroundHint()).joinToString(" ")
+                        else -> setupStepHint(item.step)
+                    },
+                    action = if (firstTime) "Copy and open Termux" else setupStepAction(item.step),
+                    command = if (firstTime) TermuxRunCommand.FIRST_TIME_COMMAND else null,
+                    secondaryAction = if (firstTime) "I did this already: pair now" else null,
+                    onSecondary = onPairNow
                 )
                 if (index < steps.lastIndex) HorizontalDivider(color = BorderSubtle)
             }
@@ -299,7 +340,11 @@ internal fun SetupRow(
     onAction: () -> Unit,
     onInstallBridge: () -> Unit,
     hint: String = setupStepHint(item.step),
-    action: String = setupStepAction(item.step)
+    action: String = setupStepAction(item.step),
+    /** A line to run in Termux as part of this step, shown above the button. */
+    command: String? = null,
+    secondaryAction: String? = null,
+    onSecondary: () -> Unit = {}
 ) {
     val source = remember(item.step) { MutableInteractionSource() }
     Column(
@@ -331,6 +376,7 @@ internal fun SetupRow(
                     style = MaterialTheme.typography.bodySmall,
                     color = TextSecondary
                 )
+                command?.let { CommandBox(it) }
                 Button(
                     onClick = onAction,
                     enabled = !busy,
@@ -347,6 +393,11 @@ internal fun SetupRow(
                         text = if (busy) "Working…" else action,
                         style = MaterialTheme.typography.labelLarge
                     )
+                }
+                if (secondaryAction != null) {
+                    TextButton(onClick = onSecondary, enabled = !busy, modifier = Modifier.heightIn(min = 48.dp)) {
+                        Text(text = secondaryAction, style = MaterialTheme.typography.labelLarge, color = TextSecondary)
+                    }
                 }
                 notice?.let { NoticeBlock(it, onInstallBridge) }
             }

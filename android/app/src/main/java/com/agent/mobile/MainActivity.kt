@@ -119,7 +119,7 @@ class MainViewModel : androidx.lifecycle.ViewModel() {
                 if (status is com.agent.mobile.data.model.ConnectionStatus.Error ||
                     status is com.agent.mobile.data.model.ConnectionStatus.Disconnected
                 ) {
-                    if (runtime.bridgeStarter.kick(bridgeClient)) {
+                    if (preferenceManager.loadAuthToken().isNotBlank() && runtime.bridgeStarter.kick(bridgeClient)) {
                         kotlinx.coroutines.delay(1_500L)
                         bridgeClient.reconnectIfDisconnected(force = true)
                     }

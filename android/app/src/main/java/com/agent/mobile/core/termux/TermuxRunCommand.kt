@@ -66,15 +66,52 @@ object TermuxRunCommand {
         "command -v amc >/dev/null 2>&1 || { echo 'AMC bridge is not installed' >&2; exit 127; }; " +
             "amc start-silent >/dev/null 2>&1; amc token"
 
-    /** One-time line the user runs in Termux to allow RUN_COMMAND (done by setup.sh for new installs). */
+    /**
+     * One-time line the user runs in Termux to allow RUN_COMMAND (setup.sh does the same). Replaces
+     * an older entry and starts a new line, because the file may end without a line break.
+     */
     const val ALLOW_EXTERNAL_APPS_COMMAND =
-        "mkdir -p ~/.termux && grep -q '^allow-external-apps *= *true' ~/.termux/termux.properties 2>/dev/null || " +
-            "echo 'allow-external-apps = true' >> ~/.termux/termux.properties; termux-reload-settings"
+        "mkdir -p ~/.termux; sed -i '/^[[:space:]]*allow-external-apps/d' ~/.termux/termux.properties 2>/dev/null; " +
+            "printf '\\nallow-external-apps = true\\n' >> ~/.termux/termux.properties; termux-reload-settings"
 
     /** Installer, run in a visible Termux session so the user can follow it. */
     const val INSTALL_SCRIPT =
         "curl --fail --show-error --location https://raw.githubusercontent.com/Aimovix/Aimovix-AMC/main/termux-bridge/setup.sh " +
             "-o ~/setup-amc.sh && bash ~/setup-amc.sh"
+
+    /**
+     * Everything a new phone needs, as one line to paste into Termux: allow AMC, then install the
+     * bridge if it is missing. AMC cannot do this itself, because Termux refuses every RUN_COMMAND
+     * until the first half has run.
+     */
+    const val FIRST_TIME_COMMAND =
+        "$ALLOW_EXTERNAL_APPS_COMMAND; command -v amc >/dev/null 2>&1 || { $INSTALL_SCRIPT; }"
+
+    /** Whether Termux accepts commands from AMC (`allow-external-apps`), as far as AMC has seen. */
+    enum class ExternalApps { UNKNOWN, ALLOWED, REFUSED }
+
+    private const val PREFS = "amc_setup"
+    private const val KEY_EXTERNAL_APPS = "termux_external_apps"
+
+    fun externalApps(context: Context): ExternalApps {
+        val stored = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_EXTERNAL_APPS, null)
+        return ExternalApps.entries.firstOrNull { it.name == stored } ?: ExternalApps.UNKNOWN
+    }
+
+    /** Termux refused because `allow-external-apps` is off. It also shows its own error notification then. */
+    fun isExternalAppsRefusal(result: Result): Boolean =
+        result.errCode != -1 && result.errMessage.contains("allow-external-apps", ignoreCase = true)
+
+    /** Remembers from Termux's answer whether it accepts commands. Other errors say nothing about that. */
+    internal fun rememberAnswer(context: Context, result: Result) {
+        val state = when {
+            isExternalAppsRefusal(result) -> ExternalApps.REFUSED
+            result.errCode == -1 -> ExternalApps.ALLOWED
+            else -> return
+        }
+        if (state == externalApps(context)) return
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_EXTERNAL_APPS, state.name).apply()
+    }
 
     enum class Availability { TERMUX_MISSING, PERMISSION_MISSING, READY }
 
@@ -124,10 +161,26 @@ object TermuxRunCommand {
         false
     }
 
-    /** Fire and forget, e.g. starting the bridge. Returns false when Termux could not be reached. */
+    /** Where Termux sends the result of request [id]. */
+    private fun resultIntent(app: Context, id: String): PendingIntent {
+        val flags = PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_UPDATE_CURRENT or
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
+        return PendingIntent.getBroadcast(
+            app,
+            requestCodes.incrementAndGet(),
+            Intent(app, TermuxResultReceiver::class.java).putExtra(EXTRA_REQUEST_ID, id),
+            flags
+        )
+    }
+
+    /**
+     * Does not wait, e.g. for starting the bridge. Returns false when Termux could not be reached.
+     * The answer is only used to remember whether Termux accepts commands ([externalApps]).
+     */
     fun start(context: Context, script: String, label: String = "AMC", background: Boolean = true): Boolean {
         if (availability(context) != Availability.READY) return false
-        return send(context.applicationContext, buildIntent(script, background, label, null))
+        val app = context.applicationContext
+        return send(app, buildIntent(script, background, label, resultIntent(app, UUID.randomUUID().toString())))
     }
 
     /**
@@ -141,15 +194,7 @@ object TermuxRunCommand {
         val deferred = CompletableDeferred<Result>()
         pending[id] = deferred
         try {
-            val flags = PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_UPDATE_CURRENT or
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
-            val resultIntent = PendingIntent.getBroadcast(
-                app,
-                requestCodes.incrementAndGet(),
-                Intent(app, TermuxResultReceiver::class.java).putExtra(EXTRA_REQUEST_ID, id),
-                flags
-            )
-            if (!send(app, buildIntent(script, true, label, resultIntent))) return null
+            if (!send(app, buildIntent(script, true, label, resultIntent(app, id)))) return null
             return withTimeoutOrNull(timeoutMs) { deferred.await() }
         } finally {
             pending.remove(id)
@@ -182,9 +227,8 @@ object TermuxRunCommand {
 /** Receives command results from Termux (sent through the PendingIntent of [TermuxRunCommand.run]). */
 class TermuxResultReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        TermuxRunCommand.onResult(
-            intent.getStringExtra(TermuxRunCommand.EXTRA_REQUEST_ID),
-            intent.getBundleExtra(TermuxRunCommand.RESULT_BUNDLE)
-        )
+        val bundle = intent.getBundleExtra(TermuxRunCommand.RESULT_BUNDLE)
+        if (bundle != null) TermuxRunCommand.rememberAnswer(context, TermuxRunCommand.parseResult(bundle))
+        TermuxRunCommand.onResult(intent.getStringExtra(TermuxRunCommand.EXTRA_REQUEST_ID), bundle)
     }
 }

@@ -52,9 +52,14 @@ Setup installs Python, Git, curl, jq, Termux:API tools, the pinned Python depend
 
 ### 4. Pair the app
 
-Open **AMC → Setup**. A live checklist shows what is left: install Termux and Termux:API, allow AMC to run commands in Termux, let Termux run in the background, then tap **Start & pair**. AMC asks Termux (through Termux's official `RUN_COMMAND` interface) to start the bridge and hand over the token; nothing has to be copied. From then on AMC also restarts the bridge by itself whenever it is not reachable (app, background tasks and the Telegram channel).
+Open **AMC → Setup**. A live checklist shows what is left: install Termux and Termux:API, allow AMC to run commands in Termux, let Termux run in the background, then pair. On a new phone the last step shows one line to paste into Termux (**Copy and open Termux**): it allows AMC and installs the bridge if it is missing. Come back to AMC and it pairs by itself: AMC asks Termux (through Termux's official `RUN_COMMAND` interface) to start the bridge and hand over the token. From then on AMC also restarts the bridge by itself whenever it is not reachable (app, background tasks and the Telegram channel).
 
-The installer enables `allow-external-apps = true` in `~/.termux/termux.properties`, which `RUN_COMMAND` requires (opt out with `AMC_ALLOW_EXTERNAL_APPS=0`). Only apps you grant the Termux "Run commands in Termux environment" permission can use it. For older installations, Quick connect shows the one-line command to enable it.
+The installer enables `allow-external-apps = true` in `~/.termux/termux.properties`, which `RUN_COMMAND` requires (opt out with `AMC_ALLOW_EXTERNAL_APPS=0`). Only apps you grant the Termux "Run commands in Termux environment" permission can use it. Termux ignores every `RUN_COMMAND` until this is set and shows an error such as "RunCommandService requires `allow-external-apps` property to be set to `true`". AMC therefore asks for the line first, and after a refusal it does not retry on its own. To set it by hand:
+
+```bash
+mkdir -p ~/.termux; sed -i '/^[[:space:]]*allow-external-apps/d' ~/.termux/termux.properties 2>/dev/null
+printf '\nallow-external-apps = true\n' >> ~/.termux/termux.properties; termux-reload-settings
+```
 
 Manual pairing still works:
 
