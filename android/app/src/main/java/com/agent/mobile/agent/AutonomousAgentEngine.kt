@@ -694,6 +694,9 @@ class AutonomousAgentEngine(
                 withContext(NonCancellable) {
                     // Messages typed after the run ended (or after a stop) are kept, not lost.
                     drainSteeringQueue(executionSessionId)
+                    // Once idle, the chat follows the database: the last messages (such as the run
+                    // report) must be in it first, or they would vanish from the screen for a moment.
+                    awaitPendingWrites()
                     _isBusy.value = false
                     _pendingApproval.value = null
                     try {
