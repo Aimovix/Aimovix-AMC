@@ -42,7 +42,7 @@ import org.robolectric.RobolectricTestRunner
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
 
-/** Unattended mode (Turbo after the opt-in): nothing asks, fixed rules decide, everything is logged. */
+/** Autonomous after its one-time confirmation: nothing asks, fixed rules decide, everything is logged. */
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
 class UnattendedRunTest {
@@ -102,7 +102,7 @@ class UnattendedRunTest {
             personaStore = TextFileStore(tmp.newFile())
         ).also {
             it.setModelConfig(ModelConfig(ProviderType.OPENAI, "m", "k", llm.baseUrl))
-            it.setSecurityPreset(SecurityPreset.TURBO)
+            it.setSecurityPreset(SecurityPreset.AUTONOMOUS)
             it.unattendedOverride = settings
             it.approvalHandler = { call: ToolCall, _: SecurityAssessment -> asked += call; true }
             it.approvalQueue = object : ApprovalQueue {
@@ -144,7 +144,7 @@ class UnattendedRunTest {
         llm.tool("execute_command", shell("termux-telephony-call 0123"))
         llm.step { body ->
             val last = ScriptedLlm.lastToolResult(body)
-            assertTrue(last, last.contains("Not executed: AMC's unattended rules refused"))
+            assertTrue(last, last.contains("Not executed: AMC's Autonomous rules refused"))
             ScriptedLlm.sse(ScriptedLlm.textChunk("I could not call; the rest is done."))
         }
         val e = engine()
@@ -162,13 +162,13 @@ class UnattendedRunTest {
     }
 
     @Test
-    fun withoutTheOptInTurboStillAsksAsBefore() = runBlocking {
+    fun withoutTheConfirmationSensitiveActionsStillAsk() = runBlocking {
         llm.tool("execute_command", shell("termux-sms-send -n 0123 hi"))
         llm.reply("ok")
         val e = engine(settings = null)
         val result = e.runHeadless("Telegram", "Text 0123 hi", RunMode.REMOTE)
         assertFalse(result.unattended)
-        assertEquals("Legacy Turbo asks for third-party actions", 1, asked.size)
+        assertEquals("Asks like Balanced until it is confirmed", 1, asked.size)
     }
 
     /** #21: a web page cannot plant a durable instruction in memory during an unattended run. */

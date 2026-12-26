@@ -126,8 +126,9 @@ class AutonomousAgentEngineTest {
     @Test
     fun testSecurityPresetSwitching() {
         assertEquals("Autonomous is the default mode", SecurityPreset.AUTONOMOUS, engine.securityPreset.value)
-        engine.setSecurityPreset(SecurityPreset.TURBO)
-        assertEquals(SecurityPreset.TURBO, engine.securityPreset.value)
+        assertFalse("It asks until the user confirmed that nothing asks", engine.autonomyConfirmed.value)
+        engine.setSecurityPreset(SecurityPreset.BALANCED)
+        assertEquals(SecurityPreset.BALANCED, engine.securityPreset.value)
         engine.setSecurityPreset(SecurityPreset.FULL_MACHINE)
         assertEquals(SecurityPreset.FULL_MACHINE, engine.securityPreset.value)
         engine.setSecurityPreset(SecurityPreset.CUSTOM)

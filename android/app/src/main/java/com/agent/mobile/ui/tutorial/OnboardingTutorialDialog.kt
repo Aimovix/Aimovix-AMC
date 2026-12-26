@@ -337,7 +337,7 @@ private fun StepOverview() {
         FeatureHighlightCard(
             icon = Icons.Default.Shield,
             title = "Security & Full Supervision",
-            description = "You choose how much autonomy the agent has. Supervise every action or enable Turbo mode for fast execution."
+            description = "You choose how much autonomy the agent has. From approving every action to Autonomous, which never asks."
         )
     }
 }
@@ -601,20 +601,20 @@ private fun StepSecurityAndSafety() {
 
         FeatureHighlightCard(
             icon = Icons.Default.Shield,
-            title = "Default Preset (Supervised)",
-            description = "Safest option for new users. AMC asks for your explicit confirmation (Approve / Deny) before running any system command."
+            title = "Supervised",
+            description = "Safest option for new users. AMC asks you before every action."
         )
 
         FeatureHighlightCard(
             icon = Icons.Default.Bolt,
-            title = "Turbo Preset (Autopilot)",
-            description = "Executes safe commands autonomously without asking for approval each time. Best for long, multi-step tasks."
+            title = "Autonomous",
+            description = "Never asks for permission. Works until the task is done; rules you can change decide about sensitive actions such as messages or calls. You confirm it once."
         )
 
         FeatureHighlightCard(
-            icon = Icons.Default.Lock,
-            title = "Strict Mode",
-            description = "Enforces restrictive sandboxing and blocks potentially dangerous commands like file deletions or privileged system calls."
+            icon = Icons.Default.Balance,
+            title = "Balanced",
+            description = "Routine work runs on its own. Messages, calls, camera, location and deleting files ask you first."
         )
 
         // Emergency Stop Notice

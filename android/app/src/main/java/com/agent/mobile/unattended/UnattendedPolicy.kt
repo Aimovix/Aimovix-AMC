@@ -6,15 +6,21 @@ import com.agent.mobile.data.model.ToolCall
 import com.agent.mobile.security.SecurityAssessment
 
 /**
- * The fixed rule that replaces the approval question in unattended mode. Never waits:
+ * The fixed rule that replaces the approval question when nobody is asked (the Autonomous
+ * preset, called "unattended" in code and rule ids). Never waits:
  * - category allowed (and, for a category denied by default that the user unlocked, the
  *   injection guard agrees) → run it and log it as auto-allowed;
  * - otherwise → do not run it, log it as auto-denied and tell the model why and what to do instead.
  */
 object UnattendedPolicy {
 
-    /** Version of the opt-in dialog. Unattended mode is active only after the user accepted it. */
-    const val CONSENT_VERSION = 1
+    /**
+     * Version of the one-time confirmation. Autonomous stops asking only after the user accepted it.
+     * Version 1 was the opt-in of the former "Unattended (Turbo)" preset; it carries over only for
+     * those who were using that preset (see PreferenceManager.loadSecurityPreset), because
+     * Autonomous still asked back then.
+     */
+    const val CONSENT_VERSION = 2
 
     enum class Outcome { ALLOW, DENY }
 
@@ -34,20 +40,31 @@ object UnattendedPolicy {
         if (!settings.isAllowed(category)) {
             return Decision(
                 Outcome.DENY, category, "unattended:${category.id}",
-                "\"${category.title}\" is not allowed in unattended mode" +
-                    if (category.defaultAllowed) " (switched off in Settings → Unattended mode)." else " (denied by default; it can be unlocked in Settings → Unattended mode)."
+                "\"${category.title}\" is not allowed by the Autonomous rules" +
+                    if (category.defaultAllowed) " (switched off in Settings → Security Preset)." else " (refused by default; it can be allowed in Settings → Security Preset)."
             )
         }
         if (!category.defaultAllowed && guard != null) {
             val verdict = guard.check(InjectionGuard.Kind.UNLOCKED_CATEGORY, content, CATEGORY_TASK_WORDS[category])
             if (!verdict.allowed) return Decision(Outcome.DENY, category, "injection:${category.id}", verdict.reason)
         }
-        return Decision(Outcome.ALLOW, category, "unattended:${category.id}", "\"${category.title}\" is allowed in unattended mode.")
+        return Decision(Outcome.ALLOW, category, "unattended:${category.id}", "\"${category.title}\" is allowed by the Autonomous rules.")
+    }
+
+    /**
+     * What the rules say about [call] outside a run (scheduled shell workflows, the policy
+     * simulator), or null when the action is not sensitive and simply runs.
+     */
+    fun verdict(call: ToolCall, assessment: SecurityAssessment, settings: UnattendedSettings): Decision? {
+        if (assessment.isBlocked) return Decision(Outcome.DENY, null, SecurityFloor.RULE_PREFIX + "blocked", assessment.reason)
+        SecurityFloor.check(call, assessment)?.let { (floor, rule) -> return Decision(Outcome.DENY, null, rule, floor.reason) }
+        if (!com.agent.mobile.security.CommandSecurityFilter.isSensitive(assessment)) return null
+        return decide(ActionClassifier.classify(call, assessment), settings, null, "")
     }
 
     /** What the model reads instead of the result of an auto-denied action. */
     fun hint(reason: String): String =
-        "Not executed: AMC's unattended rules refused this action. $reason Nobody can be asked in this run. Do not retry it " +
+        "Not executed: AMC's Autonomous rules refused this action. $reason Nobody is asked in this run. Do not retry it " +
             "and do not try to reach the same result another way. Continue with the parts of the task that need no such " +
             "action, and say in your summary what is left for the user."
 

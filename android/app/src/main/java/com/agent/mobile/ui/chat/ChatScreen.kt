@@ -54,6 +54,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.agent.mobile.agent.AutonomousAgentEngine
 import com.agent.mobile.data.model.*
+import com.agent.mobile.ui.settings.components.UnattendedOptInDialog
+import com.agent.mobile.ui.settings.components.icon
 import com.agent.mobile.data.network.ProviderKeys
 import com.agent.mobile.data.network.TermuxBridgeClient
 import com.agent.mobile.entry.TextAttachment
@@ -101,6 +103,8 @@ fun ChatScreen(
     val activeMessageId = remember(messages) { messages.lastOrNull { it.role == MessageRole.ASSISTANT }?.id }
     val isBusy by agentEngine.isBusy.collectAsState()
     val securityPreset by agentEngine.securityPreset.collectAsState()
+    val autonomyConfirmed by agentEngine.autonomyConfirmed.collectAsState()
+    var confirmAutonomy by remember { mutableStateOf(false) }
     var presetMenuExpanded by remember { mutableStateOf(false) }
     val modelConfig by agentEngine.modelConfig.collectAsState()
     val keyMissing = ProviderKeys.isMissing(modelConfig.provider, modelConfig.apiKey)
@@ -374,22 +378,16 @@ fun ChatScreen(
                         actions = {
                             // Security Preset selector dropdown
                             Box {
-                                val isTurbo = securityPreset == SecurityPreset.TURBO
-                                val presetIcon = when (securityPreset) {
-                                    SecurityPreset.AUTONOMOUS -> Icons.Default.SmartToy
-                                    SecurityPreset.DEFAULT -> Icons.Default.Shield
-                                    SecurityPreset.FULL_MACHINE -> Icons.Default.Storage
-                                    SecurityPreset.TURBO -> Icons.Default.Bolt
-                                    SecurityPreset.CUSTOM -> Icons.Default.Tune
-                                }
+                                // Accented while nothing asks, so it is always visible which mode is on.
+                                val asksNothing = securityPreset == SecurityPreset.AUTONOMOUS && autonomyConfirmed
 
                                 Surface(
                                     onClick = { presetMenuExpanded = true },
                                     shape = RoundedCornerShape(8.dp),
-                                    color = if (isTurbo) AccentPrimary.copy(alpha = 0.15f) else DarkCard,
+                                    color = if (asksNothing) AccentPrimary.copy(alpha = 0.15f) else DarkCard,
                                     border = BorderStroke(
                                         1.dp,
-                                        if (isTurbo) AccentPrimary.copy(alpha = 0.5f) else BorderSubtle
+                                        if (asksNothing) AccentPrimary.copy(alpha = 0.5f) else BorderSubtle
                                     )
                                 ) {
                                     Row(
@@ -398,16 +396,16 @@ fun ChatScreen(
                                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                                     ) {
                                         Icon(
-                                            imageVector = presetIcon,
+                                            imageVector = securityPreset.icon,
                                             contentDescription = null,
-                                            tint = if (isTurbo) AccentPrimary else TextWhite,
+                                            tint = if (asksNothing) AccentPrimary else TextWhite,
                                             modifier = Modifier.size(13.dp)
                                         )
                                         Text(
                                             text = securityPreset.title,
                                             fontSize = 11.sp,
                                             fontWeight = FontWeight.SemiBold,
-                                            color = if (isTurbo) AccentPrimary else TextSecondary
+                                            color = if (asksNothing) AccentPrimary else TextSecondary
                                         )
                                         Icon(
                                             imageVector = Icons.Default.ArrowDropDown,
@@ -428,15 +426,8 @@ fun ChatScreen(
                                             text = {
                                                 Column(modifier = Modifier.padding(vertical = 2.dp)) {
                                                     Row(verticalAlignment = Alignment.CenterVertically) {
-                                                        val icon = when (preset) {
-                                                            SecurityPreset.AUTONOMOUS -> Icons.Default.SmartToy
-                                                            SecurityPreset.DEFAULT -> Icons.Default.Shield
-                                                            SecurityPreset.FULL_MACHINE -> Icons.Default.Storage
-                                                            SecurityPreset.TURBO -> Icons.Default.Bolt
-                                                            SecurityPreset.CUSTOM -> Icons.Default.Tune
-                                                        }
                                                         Icon(
-                                                            icon,
+                                                            preset.icon,
                                                             contentDescription = null,
                                                             tint = if (isSelected) AccentPrimary else TextMuted,
                                                             modifier = Modifier.size(15.dp)
@@ -461,7 +452,9 @@ fun ChatScreen(
                                                 }
                                             },
                                             onClick = {
-                                                agentEngine.setSecurityPreset(preset)
+                                                // Autonomous never asks: the user confirms that once before it is on.
+                                                if (preset == SecurityPreset.AUTONOMOUS && !autonomyConfirmed) confirmAutonomy = true
+                                                else agentEngine.setSecurityPreset(preset)
                                                 presetMenuExpanded = false
                                             }
                                         )
@@ -937,6 +930,16 @@ fun ChatScreen(
                 showRunsInbox = false
             },
             onDismiss = { showRunsInbox = false }
+        )
+    }
+
+    if (confirmAutonomy) {
+        UnattendedOptInDialog(
+            onAccept = {
+                agentEngine.confirmAutonomy()
+                confirmAutonomy = false
+            },
+            onDecline = { confirmAutonomy = false }
         )
     }
 

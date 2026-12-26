@@ -20,10 +20,16 @@ import com.agent.mobile.phone.PhoneToolPolicy
 import com.agent.mobile.phone.TargetInfo
 import com.agent.mobile.security.CommandSecurityFilter
 import com.agent.mobile.security.SecurityAssessment
+import com.agent.mobile.unattended.SecurityFloor
+import com.agent.mobile.unattended.UnattendedPolicy
+import com.agent.mobile.unattended.UnattendedSettings
 import com.agent.mobile.ui.theme.*
 
-/** What a security mode does with a command. [OFF]: the tool is not offered at all. */
-enum class PolicyVerdict { RUNS, ASKS, BLOCKED, OFF }
+/**
+ * What a security mode does with a command. [REFUSED]: Autonomous skips it by a rule the user can
+ * change. [OFF]: the tool is not offered at all.
+ */
+enum class PolicyVerdict { RUNS, ASKS, REFUSED, BLOCKED, OFF }
 
 data class ModeVerdict(val preset: SecurityPreset, val verdict: PolicyVerdict)
 
@@ -48,22 +54,46 @@ data class PolicyResult(
  */
 object PolicySimulator {
     /** Null for an empty command; otherwise the verdict of every security mode. */
-    fun evaluate(command: String, remoteScreenControl: Boolean = false): PolicyResult? {
+    fun evaluate(
+        command: String,
+        remoteScreenControl: Boolean = false,
+        /** The user's Autonomous rules. */
+        rules: UnattendedSettings = UnattendedSettings(),
+        /** Autonomous is on: Telegram then follows its rules instead of asking. */
+        autonomyActive: Boolean = false
+    ): PolicyResult? {
         val trimmed = command.trim()
         if (trimmed.isEmpty()) return null
         val toolName = trimmed.substringBefore(' ')
         if (toolName != AgentTools.EXECUTE_COMMAND && AgentTools.isKnown(toolName)) {
-            return evaluateTool(trimmed, remoteScreenControl)
+            return evaluateTool(trimmed, remoteScreenControl, rules, autonomyActive)
         }
         val shell = if (toolName == AgentTools.EXECUTE_COMMAND) trimmed.removePrefix(toolName).trim() else trimmed
         if (shell.isEmpty()) return null
         val assessment = CommandSecurityFilter.analyze(shell)
-        return PolicyResult(assessment.reason, verdictsFor(assessment))
+        val call = ToolCall(name = AgentTools.EXECUTE_COMMAND, arguments = mapOf("command" to shell))
+        return PolicyResult(assessment.reason, verdictsFor(call, assessment, rules))
     }
 
-    private fun verdictsFor(assessment: SecurityAssessment): List<ModeVerdict> = SecurityPreset.values().map { preset ->
+    /** What the Autonomous rules decide; they never ask. */
+    private fun autonomousVerdict(call: ToolCall, assessment: SecurityAssessment, rules: UnattendedSettings): PolicyVerdict {
+        if (assessment.isBlocked) return PolicyVerdict.BLOCKED
+        val decision = UnattendedPolicy.verdict(call, assessment, rules)
+        return when {
+            decision == null || decision.allowed -> PolicyVerdict.RUNS
+            decision.rule.startsWith(SecurityFloor.RULE_PREFIX) -> PolicyVerdict.BLOCKED
+            else -> PolicyVerdict.REFUSED
+        }
+    }
+
+    private fun verdictsFor(
+        call: ToolCall,
+        assessment: SecurityAssessment,
+        rules: UnattendedSettings
+    ): List<ModeVerdict> = SecurityPreset.entries.map { preset ->
         val verdict = when {
             assessment.isBlocked -> PolicyVerdict.BLOCKED
+            preset == SecurityPreset.AUTONOMOUS -> autonomousVerdict(call, assessment, rules)
             CommandSecurityFilter.shouldRequireApproval(assessment, preset) -> PolicyVerdict.ASKS
             else -> PolicyVerdict.RUNS
         }
@@ -109,18 +139,24 @@ object PolicySimulator {
         return call to ctx
     }
 
-    private fun evaluateTool(input: String, remoteScreenControl: Boolean): PolicyResult {
+    private fun evaluateTool(
+        input: String,
+        remoteScreenControl: Boolean,
+        rules: UnattendedSettings,
+        autonomyActive: Boolean
+    ): PolicyResult {
         val (call, ctx) = parseTool(input)
         val assessment = AgentTools.assess(call, ctx)
         val remote = when {
             call.name !in PhoneTools.SCREEN_TOOLS -> null
             !remoteScreenControl -> PolicyVerdict.OFF
             assessment.isBlocked -> PolicyVerdict.BLOCKED
+            autonomyActive -> autonomousVerdict(call, assessment, rules)
             PhoneToolPolicy.requiresApprovalInMode(call.name, RunMode.REMOTE) -> PolicyVerdict.ASKS
             else -> null
         }
-        val grantNote = if (assessment.grantKey != null) "One approval covers this app for the rest of the task." else null
-        return PolicyResult(assessment.reason, verdictsFor(assessment), remote, grantNote)
+        val grantNote = if (assessment.grantKey != null) "Where it asks, one approval covers this app for the rest of the task." else null
+        return PolicyResult(assessment.reason, verdictsFor(call, assessment, rules), remote, grantNote)
     }
 
     /** The argument a bare word after the tool name fills. */
@@ -185,10 +221,14 @@ private val SAMPLES = listOf(
 fun PolicySimulatorCard(
     modifier: Modifier = Modifier,
     initialCommand: String = "",
-    remoteScreenControl: Boolean = false
+    remoteScreenControl: Boolean = false,
+    rules: UnattendedSettings = UnattendedSettings(),
+    autonomyActive: Boolean = false
 ) {
     var command by rememberSaveable { mutableStateOf(initialCommand) }
-    val result = remember(command, remoteScreenControl) { PolicySimulator.evaluate(command, remoteScreenControl) }
+    val result = remember(command, remoteScreenControl, rules, autonomyActive) {
+        PolicySimulator.evaluate(command, remoteScreenControl, rules, autonomyActive)
+    }
 
     Surface(modifier = modifier.fillMaxWidth(), shape = MaterialTheme.shapes.medium, color = DarkCard) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -281,6 +321,7 @@ private fun VerdictLabel(verdict: PolicyVerdict) {
     val (text, tint) = when (verdict) {
         PolicyVerdict.RUNS -> "Runs" to StatusOnline
         PolicyVerdict.ASKS -> "Asks first" to YellowWarning
+        PolicyVerdict.REFUSED -> "Skipped" to TextSecondary
         PolicyVerdict.BLOCKED -> "Blocked" to RedText
         PolicyVerdict.OFF -> "Off" to TextMuted
     }

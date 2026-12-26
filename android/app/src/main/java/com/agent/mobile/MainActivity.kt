@@ -390,6 +390,11 @@ class MainActivity : ComponentActivity() {
                         }
                     }
 
+                    // Once, in the chat: Autonomous stops asking only after the user agreed to it.
+                    if (!showTutorial && selectedTab == 0) {
+                        com.agent.mobile.ui.settings.components.AutonomyConfirmation(agentEngine)
+                    }
+
                     if (showTutorial) {
                         OnboardingTutorialOverlay(
                             onDismiss = {

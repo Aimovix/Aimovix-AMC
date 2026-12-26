@@ -80,8 +80,8 @@ val PHONE_CONTROL_DISCLOSURE: List<Pair<String, String>> = listOf(
     "What it does" to "Taps, types, scrolls, swipes and presses Back, Home or Recents, only for tasks you give it.",
     "When" to "Only while the \"AMC is in control\" banner is visible. Its Stop button (and the notification) ends it at once. " +
         "In Telegram and background tasks it is off unless you switch it on in Settings.",
-    "Always asks you" to "Sending messages, payments and purchases, installing or removing apps, deleting data, logins, " +
-        "calls and photos, and changing system settings, in every security mode.",
+    "Asks you first" to "Sending messages, payments and purchases, installing or removing apps, deleting data, logins, " +
+        "calls and photos, and changing system settings. In Autonomous your rules decide instead.",
     "Never" to "Banking, password manager and authenticator apps and security settings are blocked. AMC never unlocks or " +
         "bypasses your lock screen.",
     "Where it goes" to "Screen content is sent to the AI provider you chose, like other tool output. Every action is " +

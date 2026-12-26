@@ -229,6 +229,10 @@ class AutonomousAgentEngine(
     )
     val securityPreset: StateFlow<SecurityPreset> = _securityPreset.asStateFlow()
 
+    /** False until the user confirmed once that Autonomous never asks; until then it asks like Balanced. */
+    private val _autonomyConfirmed = MutableStateFlow(preferenceManager?.isAutonomyConfirmed() ?: false)
+    val autonomyConfirmed: StateFlow<Boolean> = _autonomyConfirmed.asStateFlow()
+
     private val _isBusy = MutableStateFlow(false)
     val isBusy: StateFlow<Boolean> = _isBusy.asStateFlow()
 
@@ -286,7 +290,7 @@ class AutonomousAgentEngine(
 
     /**
      * Unattended settings to use instead of the stored ones (tests, and runs whose caller decided
-     * already). Only applies while the preset is Turbo; null: read consent and settings from preferences.
+     * already). Only applies while the preset is Autonomous; null: read consent and settings from preferences.
      */
     @Volatile
     var unattendedOverride: UnattendedSettings? = null
@@ -548,6 +552,13 @@ class AutonomousAgentEngine(
         preferenceManager?.saveSecurityPreset(preset)
     }
 
+    /** The user confirmed once that Autonomous acts without asking: switches it on for good. */
+    fun confirmAutonomy() {
+        preferenceManager?.saveUnattendedConsent(UnattendedPolicy.CONSENT_VERSION)
+        _autonomyConfirmed.value = true
+        setSecurityPreset(SecurityPreset.AUTONOMOUS)
+    }
+
     fun setModelConfig(config: ModelConfig) {
         _modelConfig.value = config
         preferenceManager?.saveModelConfig(config)
@@ -564,6 +575,7 @@ class AutonomousAgentEngine(
         val prefs = preferenceManager ?: return
         _modelConfig.value = prefs.loadModelConfig()
         _securityPreset.value = prefs.loadSecurityPreset()
+        _autonomyConfirmed.value = prefs.isAutonomyConfirmed()
         _maxSteps.value = prefs.loadMaxSteps()
         reloadSecurityRules()
     }
@@ -1058,15 +1070,43 @@ class AutonomousAgentEngine(
         var finishStatus: String? = null
         /** Reminders to call finish_task after a text-only reply (at most two per run). */
         var finishNudges = 0
+        /** Open plan steps at the last reminder to keep going (chat runs). */
+        var openStepsAtNote = Int.MAX_VALUE
     }
 
-    /** Unattended settings when unattended mode is on for this engine right now, else null. */
+    /** The Autonomous rules when nothing asks on this engine right now, else null. */
     private fun unattendedSettings(): UnattendedSettings? {
-        if (_securityPreset.value != SecurityPreset.TURBO) return null
+        if (_securityPreset.value != SecurityPreset.AUTONOMOUS) return null
         unattendedOverride?.let { return it }
         val prefs = preferenceManager ?: return null
-        return if (prefs.loadUnattendedConsentVersion() >= UnattendedPolicy.CONSENT_VERSION) prefs.loadUnattendedSettings() else null
+        return if (prefs.isAutonomyConfirmed()) prefs.loadUnattendedSettings() else null
     }
+
+    /**
+     * The reminder that keeps an Autonomous run going after a reply without tools, or null when
+     * the reply ends the run. Background runs end with finish_task; in a chat a reply is normally
+     * the answer, only open plan steps show that work was left.
+     */
+    private fun keepGoingNote(mode: RunMode, state: LoopState, reply: String): String? {
+        if (state.unattended == null || state.finishStatus != null) return null
+        if (!isChat(mode)) {
+            if (state.finishNudges >= MAX_FINISH_NUDGES || reply.trim().trimEnd('.') == AgentPrompts.HEARTBEAT_OK) return null
+            state.finishNudges++
+            return "$AGENT_NOTE_PREFIX Unattended run: nobody reads replies until the run ends and nobody can answer " +
+                "questions. If work is left, continue with your tools now (decide open questions yourself and state your " +
+                "assumption). If the task is complete or cannot be completed, call finish_task with the summary and the status."
+        }
+        val open = _plan.value.count { it.status != PlanStepStatus.DONE }
+        // Only again after progress: a run that is really stuck ends with its explanation.
+        if (open == 0 || open >= state.openStepsAtNote) return null
+        state.openStepsAtNote = open
+        return "$AGENT_NOTE_PREFIX Autonomous mode: $open step(s) of your plan are still open. Do not wait for the user: " +
+            "continue with your tools now and decide open questions yourself (say which assumption you made). If the steps " +
+            "are done or no longer needed, update the plan. If something really blocks you, say exactly what it is."
+    }
+
+    /** The user talks to the agent in this mode (the app's chat or a messenger). */
+    private fun isChat(mode: RunMode) = mode == RunMode.INTERACTIVE || mode == RunMode.REMOTE
 
     /**
      * The injection guard of a run: trusted task text is the request the current work serves;
@@ -1174,7 +1214,8 @@ class AutonomousAgentEngine(
         state.mode = mode
         if (mode == RunMode.INTERACTIVE) state.unattended = unattendedSettings()
         if (state.unattended != null) state.guard = inheritedGuard?.fork() ?: buildGuard()
-        unattendedRun = state.unattended != null
+        // finish_task and ask_user belong to runs nobody watches; in a chat the reply itself is the result.
+        unattendedRun = state.unattended != null && !isChat(mode)
         state.contextSummary = ContextCompactor.latest(_messages.value)
         // A new bridge connection (continuation, restart) starts in the home folder: use the run's last folder (#26).
         if (bridgeClient.workingDirectory == null) lastWorkingDirectory(_messages.value)?.let { bridgeClient.workingDirectory = it }
@@ -1218,15 +1259,24 @@ class AutonomousAgentEngine(
         steerable: Boolean
     ) {
         var iterations = 0
+        var limit = stepLimit
+        var rounds = 0
         while (currentCoroutineContext().isActive) {
             if (steerable) drainSteeringQueue(executionSessionId, state.guard)
-            if (iterations >= stepLimit) {
+            // Autonomous: the chat keeps working over the step limit, like background tasks and
+            // Telegram do (their callers start the next round), instead of waiting for "continue".
+            if (iterations >= limit && mode == RunMode.INTERACTIVE && state.unattended != null && rounds < RemoteContinuation.MAX_ROUNDS) {
+                rounds++
+                limit += stepLimit
+                appendSystemMessage(RemoteContinuation.progressText(rounds), executionSessionId)
+            }
+            if (iterations >= limit) {
                 state.budgetExhausted = true
                 appendSystemMessage(
                     if (mode == RunMode.UNATTENDED) {
                         "ℹ️ Step budget of this background run used up ($stepLimit steps)."
                     } else {
-                        "ℹ️ Step limit of $stepLimit reached. Send \"continue\" to let the agent keep working " +
+                        "ℹ️ Step limit of $limit reached. Send \"continue\" to let the agent keep working " +
                             "or raise the limit in Settings → Autonomy."
                     },
                     executionSessionId
@@ -1261,14 +1311,17 @@ class AutonomousAgentEngine(
     private suspend fun endForLimit(sessionId: String, state: LoopState, what: String) {
         state.limitReached = what
         state.stopRequested = true
-        appendSystemMessage("⏹️ Unattended limit reached ($what). The run was ended; see the run report.", sessionId)
+        appendSystemMessage("⏹️ Limit reached ($what). The run was ended. Change the limits in Settings → Security Preset.", sessionId)
         audit(
             state, sessionId, "run_limit", null, "", AuditDecision.INFO, "limit", "Run ended: limit reached ($what).",
             riskLevel = "", result = null, durationMs = 0
         )
     }
 
-    /** Unattended mode in the chat: the run ends with the same report background runs send. */
+    /**
+     * Autonomous in the chat: when the rules decided something, or a limit ended the run, it ends
+     * with the same report background runs send. Ordinary answers stay without one.
+     */
     private suspend fun appendRunReport(sessionId: String, state: LoopState, goal: String) {
         val logger = auditLogger ?: chatRepository?.auditLogger ?: return
         val events = try {
@@ -1276,13 +1329,14 @@ class AutonomousAgentEngine(
         } catch (e: Exception) {
             return
         }
-        if (events.isEmpty()) return
+        val notable = setOf(AuditDecision.AUTO_ALLOWED.name, AuditDecision.AUTO_DENIED.name, AuditDecision.BLOCKED.name)
+        if (state.limitReached == null && events.none { it.decision in notable }) return
         val lastReply = _messages.value.lastOrNull { isFinalAnswer(it) }?.text.orEmpty()
         val report = com.agent.mobile.audit.RunReport.build(
             state.runTitle, goal, lastReply.take(400), success = state.limitReached == null && lastReply.isNotBlank(),
             events = events, endReason = state.limitReached?.let { "limit: $it" }
         )
-        appendSystemMessage("📋 Run report (unattended mode)\n" + report.toText(2_000), sessionId)
+        appendSystemMessage("📋 Run report\n" + report.toText(2_000), sessionId)
     }
 
     /**
@@ -1570,17 +1624,9 @@ class AutonomousAgentEngine(
 
         if (detectedTools.isEmpty()) {
             _messages.value.firstOrNull { it.id == assistantMsgId }?.let { chatRepository?.saveMessage(executionSessionId, it) }
-            if (state.unattended != null && state.finishStatus == null && state.finishNudges < MAX_FINISH_NUDGES) {
-                // Unattended: a reply without tools is not the end yet (it may announce work or ask a
-                // question nobody can answer). Ask once or twice for finish_task or the next action (#5).
-                state.finishNudges++
-                val nudge = ChatMessage(
-                    role = MessageRole.USER,
-                    text = "$AGENT_NOTE_PREFIX Unattended run: nobody reads replies until the run ends and nobody can answer " +
-                        "questions. If work is left, continue with your tools now (decide open questions yourself and state your " +
-                        "assumption). If the task is complete or cannot be completed, call finish_task with the summary and the status.",
-                    status = MessageStatus.COMPLETED
-                )
+            // A reply without tools is not always the end: it may announce work or ask a question (#5).
+            keepGoingNote(mode, state, textBuilder.toString())?.let { note ->
+                val nudge = ChatMessage(role = MessageRole.USER, text = note, status = MessageStatus.COMPLETED)
                 _messages.update { it + nudge }
                 chatRepository?.saveMessage(executionSessionId, nudge)
                 return StepOutcome.CONTINUE
@@ -1719,7 +1765,7 @@ class AutonomousAgentEngine(
             }
         } else null
         var assessment = withScriptChecks(toolCall, AgentTools.assess(toolCall, phoneContext))
-        // Unattended mode: the floor turns what would only ask into a block (nobody could answer).
+        // Autonomous: the floor turns what would only ask into a block (nobody is asked).
         val unattended = state.unattended
         var blockRule = if (assessment.isBlocked) "security:blocked" else ""
         if (unattended != null) {
@@ -1791,14 +1837,14 @@ class AutonomousAgentEngine(
         var decisionReason = assessment.reason
         var category: UnattendedCategory? = null
         if (unattended != null) {
-            // Unattended mode: never ask, never park. A fixed rule decides and the log says why.
+            // Autonomous: never ask, never park. A fixed rule decides and the log says why.
             val guard = state.guard
             val kind = UnattendedPolicy.guardedKind(toolCall)
             val denial: Pair<String, String>? = if (kind != null && guard != null) {
                 val verdict = guard.check(kind, UnattendedPolicy.contentOf(toolCall, assessment))
                 if (verdict.allowed) null else "injection:${kind.name.lowercase()}" to verdict.reason
             } else null
-            val needsUser = remoteForced || CommandSecurityFilter.shouldRequireApproval(assessment, SecurityPreset.AUTONOMOUS)
+            val needsUser = remoteForced || CommandSecurityFilter.isSensitive(assessment)
             val granted = assessment.grantKey != null && assessment.grantKey in state.grants
             var policyDenial = denial
             if (policyDenial == null && needsUser && !granted) {
@@ -1809,7 +1855,7 @@ class AutonomousAgentEngine(
                 else {
                     decision = AuditDecision.AUTO_ALLOWED
                     decisionRule = d.rule
-                    decisionReason = "${d.reason} ${assessment.reason}".trim()
+                    decisionReason = "${d.reason} ${assessment.reason.replace(" Always requires your confirmation.", "")}".trim()
                 }
             } else if (policyDenial == null && needsUser && granted) {
                 decisionRule = "grant:${assessment.grantKey}"
@@ -1835,10 +1881,10 @@ class AutonomousAgentEngine(
             if (over != null) {
                 releasePhoneCall(toolCall)
                 val stopped = appendToolMessage(sessionId, securedToolCall, toolCall.name, description, "",
-                    "Not executed: the unattended limit ($over) is reached. The run ends now.", -1, isError = true)
+                    "Not executed: the limit of this run ($over) is reached. The run ends now.", -1, isError = true)
                 updateMessageToolResult(assistantMsgId, stopped, MessageStatus.ERROR)
                 audit(state, sessionId, toolCall.name, displayCall, description, AuditDecision.NOT_RUN, "limit",
-                    "Unattended limit reached: $over.", assessment.level.name, stopped, 0, assessment.redact, app)
+                    "Limit reached: $over.", assessment.level.name, stopped, 0, assessment.redact, app)
                 endForLimit(sessionId, state, over)
                 return
             }
@@ -2011,8 +2057,8 @@ class AutonomousAgentEngine(
         releasePhoneCall(toolCall)
         val denied = appendToolMessage(sessionId, securedToolCall, toolCall.name, description, "", UnattendedPolicy.hint(reason), -1, isError = true)
         updateMessageToolResult(assistantMsgId, denied, MessageStatus.ERROR)
-        appendSystemMessage("🚫 Unattended rule: `${description.take(160)}` was not run. $reason", sessionId)
-        recordAudit(sessionId, description, assessment.level.name, "Auto-denied (unattended): $reason", denied, 0, approved = false)
+        appendSystemMessage("🚫 Not run (your rules): `${description.take(160)}`. $reason", sessionId)
+        recordAudit(sessionId, description, assessment.level.name, "Refused by the Autonomous rules: $reason", denied, 0, approved = false)
         audit(state, sessionId, toolCall.name, displayCall, description, AuditDecision.AUTO_DENIED, rule, reason,
             assessment.level.name, denied, 0, assessment.redact, app)
         state.autoDenied += "${description.take(160)} — $reason"
@@ -2382,7 +2428,7 @@ class AutonomousAgentEngine(
                 ok("Run finished with status '$status'.")
             }
             AgentTools.ASK_USER -> ok(
-                "Nobody can answer during this unattended run. Decide yourself with the most reasonable assumption and " +
+                "Nobody can answer during this run. Decide yourself with the most reasonable assumption and " +
                     "state it in your summary, or skip this part. The question is recorded for the user's report."
             )
             else -> fail("Unknown tool '${call.name}'.")

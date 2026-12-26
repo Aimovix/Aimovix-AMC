@@ -88,7 +88,7 @@ class EngineStopTest {
         toolCall("call_1", "sleep 100")
         val engine = AutonomousAgentEngine(bridgeClient = bridge, memoryStore = MemoryStore(tmp.newFile()), headless = true)
         engine.setModelConfig(ModelConfig(ProviderType.OPENAI, "m", "k", llm.url("/v1").toString()))
-        engine.setSecurityPreset(SecurityPreset.TURBO)
+        engine.setSecurityPreset(SecurityPreset.AUTONOMOUS)
         try {
             val result = engine.runHeadless(title = "t", prompt = "wait", mode = RunMode.UNATTENDED, timeoutMs = 2_000L)
             assertTrue(result.budgetExhausted)
@@ -123,7 +123,7 @@ class EngineStopTest {
             memoryStore = MemoryStore(tmp.newFile()), headless = true
         )
         engine.setModelConfig(ModelConfig(ProviderType.OPENAI, "m", "k", llm.url("/v1").toString()))
-        engine.setSecurityPreset(SecurityPreset.TURBO)
+        engine.setSecurityPreset(SecurityPreset.AUTONOMOUS)
         try {
             llm.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody(
                 "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n"))

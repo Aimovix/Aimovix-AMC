@@ -98,7 +98,7 @@ fun PhoneControlCard(
 
             ToggleRow(
                 title = "Allow in Telegram",
-                subtitle = "Off by default. When on, every screen action asks you with a button in the chat, and " +
+                subtitle = "Off by default. When on, every screen action asks you with a button in the chat (Autonomous: your rules decide), and " +
                     "screenshots are only sent when you ask for one.",
                 checked = remoteEnabled,
                 onChange = onRemoteChange
@@ -106,7 +106,7 @@ fun PhoneControlCard(
             ToggleRow(
                 title = "Allow in background tasks",
                 subtitle = "Scheduled tasks and notification triggers may operate the screen while the banner shows. " +
-                    "Actions that need you are skipped.",
+                    "Actions that need you wait for your answer (Autonomous: your rules decide).",
                 checked = background,
                 onChange = {
                     background = it

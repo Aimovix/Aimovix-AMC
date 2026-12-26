@@ -1,7 +1,7 @@
 package com.agent.mobile.unattended
 
 /**
- * Kinds of actions that would ask the user in the Autonomous preset. In unattended mode each
+ * Kinds of actions that would ask the user in the Balanced preset. In the Autonomous preset each
  * category is decided by a fixed rule instead of a question: allowed (and logged) or denied (and
  * logged, with a hint so the model works around it). The floor (catastrophic shell targets,
  * banking/password/authenticator apps, Android security settings, AMC's own settings, token and
@@ -33,7 +33,7 @@ enum class UnattendedCategory(
     companion object {
         fun byId(id: String): UnattendedCategory? = entries.firstOrNull { it.id == id }
 
-        /** Shown in the opt-in dialog and the settings: never allowed without supervision. */
+        /** Shown in the confirmation dialog and the settings: never allowed without supervision. */
         val FLOOR: List<String> = listOf(
             "Catastrophic shell targets (root, home, shared storage roots)",
             "Banking, payment, password and authenticator apps (even if released for supervised use)",
@@ -56,6 +56,9 @@ data class UnattendedSettings(
     val limits: UnattendedLimits = UnattendedLimits()
 ) {
     fun isAllowed(category: UnattendedCategory): Boolean = category in allowed
+
+    /** Every category is allowed; only the floor is left. */
+    val allowsEverything: Boolean get() = allowed.containsAll(UnattendedCategory.entries)
 
     fun toJson(): String = org.json.JSONObject().apply {
         put("allowed", org.json.JSONArray(allowed.map { it.id }.sorted()))

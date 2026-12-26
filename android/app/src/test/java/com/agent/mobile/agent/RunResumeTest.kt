@@ -91,7 +91,7 @@ class RunResumeTest {
         val engine = AutonomousAgentEngine(bridgeClient = bridge, chatRepository = repo, memoryStore = MemoryStore(tmp.newFile()))
         try {
             engine.setModelConfig(ModelConfig(ProviderType.OPENAI, "m", "k", llm.baseUrl))
-            engine.setSecurityPreset(SecurityPreset.TURBO)
+            engine.setSecurityPreset(SecurityPreset.AUTONOMOUS)
             engine.runCheckpointer = checkpointer
             withTimeout(5_000) { while (!engine.isInitialized.value || engine.currentSession.value == null) delay(20) }
             llm.tool("execute_command", JSONObject().put("command", "sleep 600"))

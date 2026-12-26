@@ -285,7 +285,7 @@ fun ChannelsCard(
             }
 
             Text(
-                "Approvals arrive in Telegram as ✅/❌ buttons (unanswered after 10 minutes = rejected). " +
+                "Approvals arrive in Telegram as ✅/❌ buttons (unanswered after 10 minutes = rejected); in Autonomous nothing asks. " +
                     "Messages pass through Telegram's servers; don't use the channel for data you wouldn't send via Telegram.",
                 style = MaterialTheme.typography.bodySmall.copy(color = TextMuted, fontSize = 10.5.sp)
             )

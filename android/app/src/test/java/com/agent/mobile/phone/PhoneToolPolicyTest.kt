@@ -28,7 +28,7 @@ class PhoneToolPolicyTest {
         val a = assess(call(PhoneTools.SCREEN_READ), ctx("com.android.chrome", "Chrome"))
         assertEquals(RiskLevel.LOW, a.level)
         assertFalse(a.alwaysConfirm)
-        assertFalse(CommandSecurityFilter.shouldRequireApproval(a, SecurityPreset.AUTONOMOUS))
+        assertFalse(CommandSecurityFilter.shouldRequireApproval(a, SecurityPreset.BALANCED))
         assertTrue(CommandSecurityFilter.shouldRequireApproval(a, SecurityPreset.DEFAULT))
     }
 
@@ -36,7 +36,7 @@ class PhoneToolPolicyTest {
     fun ordinaryTapIsMediumAndScrollIsLow() {
         val tap = assess(call(PhoneTools.SCREEN_TAP, "target" to "e3"), ctx("com.example.notes", "Notes", TargetInfo("Add note")))
         assertEquals(RiskLevel.MEDIUM, tap.level)
-        assertFalse(CommandSecurityFilter.shouldRequireApproval(tap, SecurityPreset.AUTONOMOUS))
+        assertFalse(CommandSecurityFilter.shouldRequireApproval(tap, SecurityPreset.BALANCED))
         val scroll = assess(call(PhoneTools.SCREEN_SCROLL, "direction" to "down"), ctx("com.example.notes"))
         assertEquals(RiskLevel.LOW, scroll.level)
     }
@@ -307,7 +307,7 @@ class PhoneToolPolicyTest {
     fun clipboardIsSensitiveLikeTheTermuxCommand() {
         val get = assess(call(PhoneTools.CLIPBOARD, "action" to "get"), PhoneRiskContext())
         assertEquals(RiskLevel.HIGH, get.level)
-        assertTrue(CommandSecurityFilter.shouldRequireApproval(get, SecurityPreset.AUTONOMOUS))
+        assertTrue(CommandSecurityFilter.shouldRequireApproval(get, SecurityPreset.BALANCED))
         assertEquals(CommandSecurityFilter.analyze("termux-clipboard-get").level, get.level)
         assertTrue(assess(call(PhoneTools.CLIPBOARD, "action" to "wipe"), PhoneRiskContext()).isBlocked)
     }

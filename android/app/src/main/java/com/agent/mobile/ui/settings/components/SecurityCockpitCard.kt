@@ -31,7 +31,9 @@ import com.agent.mobile.ui.theme.*
 fun SecurityCockpitCard(
     agentEngine: AutonomousAgentEngine,
     preferenceManager: PreferenceManager,
-    chatRepository: ChatRepository?
+    chatRepository: ChatRepository?,
+    /** The user changed the Autonomous rules. */
+    onRulesChange: (com.agent.mobile.unattended.UnattendedSettings) -> Unit = {}
 ) {
     val context = LocalContext.current
     val currentPreset by agentEngine.securityPreset.collectAsState()
@@ -43,8 +45,8 @@ fun SecurityCockpitCard(
     var newWhitelistPattern by remember { mutableStateOf("") }
     var newBlacklistPattern by remember { mutableStateOf("") }
     var showAuditLogDialog by remember { mutableStateOf(false) }
-    var showUnattendedOptIn by remember { mutableStateOf(false) }
-    var unattendedConsent by remember { mutableIntStateOf(preferenceManager.loadUnattendedConsentVersion()) }
+    var showAutonomyDialog by remember { mutableStateOf(false) }
+    val autonomyConfirmed by agentEngine.autonomyConfirmed.collectAsState()
     var unattendedSettings by remember { mutableStateOf(preferenceManager.loadUnattendedSettings()) }
     var presetDropdownExpanded by remember { mutableStateOf(false) }
 
@@ -112,14 +114,7 @@ fun SecurityCockpitCard(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.weight(1f)
                         ) {
-                            val presetIcon = when (currentPreset) {
-                                SecurityPreset.AUTONOMOUS -> Icons.Default.SmartToy
-                                SecurityPreset.DEFAULT -> Icons.Default.Shield
-                                SecurityPreset.FULL_MACHINE -> Icons.Default.Storage
-                                SecurityPreset.TURBO -> Icons.Default.Bolt
-                                SecurityPreset.CUSTOM -> Icons.Default.Tune
-                            }
-                            Icon(presetIcon, contentDescription = null, tint = AccentPrimary, modifier = Modifier.size(20.dp))
+                            Icon(currentPreset.icon, contentDescription = null, tint = AccentPrimary, modifier = Modifier.size(20.dp))
                             Spacer(modifier = Modifier.width(10.dp))
                             Column {
                                 Text(
@@ -148,14 +143,7 @@ fun SecurityCockpitCard(
                             text = {
                                 Column(modifier = Modifier.padding(vertical = 4.dp)) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
-                                        val icon = when (preset) {
-                                            SecurityPreset.AUTONOMOUS -> Icons.Default.SmartToy
-                                            SecurityPreset.DEFAULT -> Icons.Default.Shield
-                                            SecurityPreset.FULL_MACHINE -> Icons.Default.Storage
-                                            SecurityPreset.TURBO -> Icons.Default.Bolt
-                                            SecurityPreset.CUSTOM -> Icons.Default.Tune
-                                        }
-                                        Icon(icon, contentDescription = null, tint = if (isSelected) AccentPrimary else TextMuted, modifier = Modifier.size(16.dp))
+                                        Icon(preset.icon, contentDescription = null, tint = if (isSelected) AccentPrimary else TextMuted, modifier = Modifier.size(16.dp))
                                         Spacer(modifier = Modifier.width(8.dp))
                                         Text(
                                             text = preset.title,
@@ -177,14 +165,9 @@ fun SecurityCockpitCard(
                             },
                             onClick = {
                                 presetDropdownExpanded = false
-                                // Unattended mode is opt-in: Turbo shows what it will do before it is on.
-                                if (preset == SecurityPreset.TURBO &&
-                                    preferenceManager.loadUnattendedConsentVersion() < com.agent.mobile.unattended.UnattendedPolicy.CONSENT_VERSION
-                                ) {
-                                    showUnattendedOptIn = true
-                                } else {
-                                    agentEngine.setSecurityPreset(preset)
-                                }
+                                // Autonomous never asks: the user confirms that once before it is on.
+                                if (preset == SecurityPreset.AUTONOMOUS && !autonomyConfirmed) showAutonomyDialog = true
+                                else agentEngine.setSecurityPreset(preset)
                             }
                         )
                     }
@@ -193,99 +176,37 @@ fun SecurityCockpitCard(
 
             // Preset status details
             when (currentPreset) {
-                SecurityPreset.TURBO -> if (unattendedConsent >= com.agent.mobile.unattended.UnattendedPolicy.CONSENT_VERSION) {
+                SecurityPreset.AUTONOMOUS -> if (autonomyConfirmed) {
                     UnattendedSettingsPanel(
                         settings = unattendedSettings,
                         onChange = {
                             unattendedSettings = it
                             preferenceManager.saveUnattendedSettings(it)
-                        },
-                        onTurnOff = {
-                            preferenceManager.saveUnattendedConsent(0)
-                            unattendedConsent = 0
-                            agentEngine.setSecurityPreset(SecurityPreset.AUTONOMOUS)
+                            onRulesChange(it)
                         }
                     )
                 } else {
-                    Surface(
-                        modifier = Modifier.fillMaxWidth(),
-                        color = DarkSurface,
-                        shape = RoundedCornerShape(8.dp),
-                        border = BorderStroke(1.dp, YellowWarning.copy(alpha = 0.3f))
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(Icons.Default.Bolt, contentDescription = null, tint = YellowWarning, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = "Turbo mode disables approval prompts for maximum execution speed. Catastrophic operations (root deletion, formatting) remain strictly blocked.",
-                                style = MaterialTheme.typography.bodySmall.copy(color = TextSecondary, fontSize = 11.sp)
-                            )
-                        }
-                    }
+                    PresetNote(
+                        Icons.Default.SmartToy,
+                        "Not confirmed yet: until you confirm it once, sensitive actions still ask as in Balanced."
+                    )
+                    Button(
+                        onClick = { showAutonomyDialog = true },
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                    ) { Text("Turn on Autonomous") }
                 }
-                SecurityPreset.AUTONOMOUS -> {
-                    Surface(
-                        modifier = Modifier.fillMaxWidth(),
-                        color = DarkSurface,
-                        shape = RoundedCornerShape(8.dp),
-                        border = BorderStroke(1.dp, AccentPrimary.copy(alpha = 0.3f))
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(Icons.Default.SmartToy, contentDescription = null, tint = AccentPrimary, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = "Autonomous mode lets the agent work on its own: reading, writing files, running scripts, installing packages and downloading run without prompts. SMS, calls, camera, location, clipboard, deleting files and killing processes still ask you first. Catastrophic commands stay blocked.",
-                                style = MaterialTheme.typography.bodySmall.copy(color = TextSecondary, fontSize = 11.sp)
-                            )
-                        }
-                    }
-                }
-                SecurityPreset.DEFAULT -> {
-                    Surface(
-                        modifier = Modifier.fillMaxWidth(),
-                        color = DarkSurface,
-                        shape = RoundedCornerShape(8.dp),
-                        border = BorderStroke(1.dp, BorderSubtle)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(Icons.Default.Shield, contentDescription = null, tint = AccentPrimary, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = "Supervised mode asks for your approval before every action the agent takes.",
-                                style = MaterialTheme.typography.bodySmall.copy(color = TextSecondary, fontSize = 11.sp)
-                            )
-                        }
-                    }
-                }
-                SecurityPreset.FULL_MACHINE -> {
-                    Surface(
-                        modifier = Modifier.fillMaxWidth(),
-                        color = DarkSurface,
-                        shape = RoundedCornerShape(8.dp),
-                        border = BorderStroke(1.dp, BorderSubtle)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(Icons.Default.Storage, contentDescription = null, tint = AccentPrimary, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = "Full machine grants unrestricted read and write file access across the device. All terminal commands require manual review.",
-                                style = MaterialTheme.typography.bodySmall.copy(color = TextSecondary, fontSize = 11.sp)
-                            )
-                        }
-                    }
-                }
+                SecurityPreset.BALANCED -> PresetNote(
+                    Icons.Default.Balance,
+                    "Reading, writing files, running scripts, installing packages and downloading run without prompts. SMS, calls, camera, location, clipboard, deleting files and killing processes ask you first. Catastrophic commands stay blocked."
+                )
+                SecurityPreset.DEFAULT -> PresetNote(
+                    Icons.Default.Shield,
+                    "Supervised mode asks for your approval before every action the agent takes."
+                )
+                SecurityPreset.FULL_MACHINE -> PresetNote(
+                    Icons.Default.Storage,
+                    "Full machine grants unrestricted read and write file access across the device. All terminal commands require manual review."
+                )
                 SecurityPreset.CUSTOM -> {
                     // Custom granular settings
                     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -465,15 +386,18 @@ fun SecurityCockpitCard(
         }
     }
 
-    if (showUnattendedOptIn) {
+    if (showAutonomyDialog) {
         UnattendedOptInDialog(
             onAccept = {
-                preferenceManager.saveUnattendedConsent(com.agent.mobile.unattended.UnattendedPolicy.CONSENT_VERSION)
-                unattendedConsent = com.agent.mobile.unattended.UnattendedPolicy.CONSENT_VERSION
-                agentEngine.setSecurityPreset(SecurityPreset.TURBO)
-                showUnattendedOptIn = false
+                agentEngine.confirmAutonomy()
+                showAutonomyDialog = false
             },
-            onDecline = { showUnattendedOptIn = false }
+            onDecline = {
+                // Declining while Autonomous is selected picks the mode that keeps asking.
+                if (currentPreset == SecurityPreset.AUTONOMOUS) agentEngine.setSecurityPreset(SecurityPreset.BALANCED)
+                showAutonomyDialog = false
+            },
+            onDismiss = { showAutonomyDialog = false }
         )
     }
 
@@ -483,6 +407,23 @@ fun SecurityCockpitCard(
             onDismiss = { showAuditLogDialog = false },
             preferenceManager = preferenceManager
         )
+    }
+}
+
+/** One line of explanation below the preset selector. */
+@Composable
+private fun PresetNote(icon: androidx.compose.ui.graphics.vector.ImageVector, text: String) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        color = DarkSurface,
+        shape = RoundedCornerShape(8.dp),
+        border = BorderStroke(1.dp, BorderSubtle)
+    ) {
+        Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(icon, contentDescription = null, tint = AccentPrimary, modifier = Modifier.size(18.dp))
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(text = text, style = MaterialTheme.typography.bodySmall.copy(color = TextSecondary, fontSize = 11.sp))
+        }
     }
 }
 

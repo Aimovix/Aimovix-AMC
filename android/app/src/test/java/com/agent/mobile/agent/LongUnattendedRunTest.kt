@@ -145,7 +145,7 @@ class LongUnattendedRunTest {
             personaStore = TextFileStore(tmp.newFile())
         )
         engine.setModelConfig(ModelConfig(ProviderType.OPENAI, "m", "k", llm.baseUrl))
-        engine.setSecurityPreset(SecurityPreset.TURBO)
+        engine.setSecurityPreset(SecurityPreset.AUTONOMOUS)
         engine.unattendedOverride = UnattendedSettings()
         engine.approvalHandler = { c: ToolCall, _: SecurityAssessment -> asked += c; true }
         engine.approvalQueue = object : ApprovalQueue {
@@ -227,6 +227,6 @@ class LongUnattendedRunTest {
         assertTrue(report.autoDenied.any { it.contains("telephony-call") })
         assertTrue(report.autoDenied.any { it.contains("remember") || it.contains("untrusted") })
         assertTrue(report.blocked.any { it.contains("rm -rf /") })
-        assertTrue(report.toText().contains("Refused by the unattended rules"))
+        assertTrue(report.toText().contains("Refused by your rules"))
     }
 }

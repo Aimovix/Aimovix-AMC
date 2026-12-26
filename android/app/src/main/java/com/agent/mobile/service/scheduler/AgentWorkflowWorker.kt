@@ -8,13 +8,15 @@ import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
+import com.agent.mobile.agent.AgentTools
+import com.agent.mobile.data.model.ToolCall
 import com.agent.mobile.data.network.TermuxBridgeClient
 import com.agent.mobile.data.storage.PreferenceManager
 import com.agent.mobile.data.storage.db.AppDatabase
 import com.agent.mobile.data.storage.db.entity.CommandAuditEntity
 import com.agent.mobile.security.CommandSecurityFilter
 import com.agent.mobile.security.RiskLevel
-import com.agent.mobile.data.model.SecurityPreset
+import com.agent.mobile.unattended.UnattendedPolicy
 import kotlinx.coroutines.CancellationException
 import java.security.GeneralSecurityException
 
@@ -59,7 +61,18 @@ class AgentWorkflowWorker(
                 return Result.failure()
             }
 
-            val requiresApproval = if (assessment.level == RiskLevel.LOW) {
+            // Autonomous: the user's rules decide, nothing asks.
+            val autonomous = prefs.isUnattendedActive()
+            if (autonomous) {
+                val call = ToolCall(name = AgentTools.EXECUTE_COMMAND, arguments = mapOf("command" to command))
+                val verdict = UnattendedPolicy.verdict(call, assessment, prefs.loadUnattendedSettings())
+                if (verdict != null && !verdict.allowed) {
+                    sendNotification("Not run ($title)", "Command `$command`: ${verdict.reason}")
+                    return Result.failure()
+                }
+            }
+
+            val requiresApproval = if (autonomous || assessment.level == RiskLevel.LOW) {
                 false
             } else {
                 CommandSecurityFilter.shouldRequireApproval(assessment, prefs.loadSecurityPreset())

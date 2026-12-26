@@ -91,7 +91,7 @@ class PhoneControlChecklistTest {
     @Test
     fun disclosureSaysWhatTheServiceReadsAndDoes() {
         val text = PHONE_CONTROL_DISCLOSURE.joinToString(" ") { it.first + " " + it.second }
-        listOf("password", "Stop", "lock screen", "AI provider", "Banking", "Always asks", "audit log", "Accessibility").forEach {
+        listOf("password", "Stop", "lock screen", "AI provider", "Banking", "Asks you first", "In Autonomous your rules decide", "audit log", "Accessibility").forEach {
             assertTrue(it, text.contains(it, ignoreCase = true))
         }
     }
