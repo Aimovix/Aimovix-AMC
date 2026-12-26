@@ -21,6 +21,13 @@ data class TelegramState(
     /** Messages the agent was working on (chat id → text). Kept until the turn ends, so a restart can continue them (#7). */
     val pendingTurns: Map<Long, String> = emptyMap()
 ) {
+    /** Everything about an unpaired account is dropped (private chats have the user's id as chat id). */
+    fun withoutUser(userId: Long): TelegramState = copy(
+        paired = paired.filterNot { it.id == userId },
+        sessions = sessions - userId,
+        pendingTurns = pendingTurns - userId
+    )
+
     fun isPaired(userId: Long) = paired.any { it.id == userId }
 
     fun toJson(): String = JSONObject().apply {

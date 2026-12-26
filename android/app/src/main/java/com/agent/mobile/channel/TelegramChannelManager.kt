@@ -124,8 +124,13 @@ class TelegramChannelManager(private val runtime: AgentRuntime) {
     fun unpair(userId: Long) {
         val g = gateway
         if (g != null) g.forget(userId)
-        else stateStore.update { st -> st.copy(paired = st.paired.filterNot { it.id == userId }, sessions = st.sessions - userId) }
+        else stateStore.update { it.withoutUser(userId) }
         refreshState()
+    }
+
+    /** The user switched the channel off: interrupted messages are not continued when it is switched on again. */
+    fun forgetPendingTurns() {
+        stateStore.update { it.copy(pendingTurns = emptyMap()) }
     }
 
     /** Forgets paired accounts, sessions and offset (used when the bot token changes). */

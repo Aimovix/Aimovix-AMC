@@ -77,7 +77,12 @@ fun ChannelsCard(
     fun setEnabled(on: Boolean) {
         enabled = on
         preferenceManager.saveTelegramEnabled(on)
-        if (on) ChannelGatewayService.start(context) else ChannelGatewayService.stop(context)
+        if (on) {
+            ChannelGatewayService.start(context)
+        } else {
+            ChannelGatewayService.stop(context)
+            telegram.forgetPendingTurns()
+        }
     }
 
     Surface(
