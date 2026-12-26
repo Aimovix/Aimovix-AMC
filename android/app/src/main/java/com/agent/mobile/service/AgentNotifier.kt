@@ -19,7 +19,8 @@ import java.util.concurrent.atomic.AtomicInteger
 object AgentNotifier {
     private const val TAG = "AgentNotifier"
     const val CHANNEL_ID = "amc_agent_channel"
-    private val nextId = AtomicInteger(3000)
+    /** Starts at a different number after every app start, so new messages do not replace unread older ones. */
+    private val nextId = AtomicInteger(100_000 + ((System.currentTimeMillis() / 1000) % 1_000_000_000).toInt())
 
     private fun ensureChannel(context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {

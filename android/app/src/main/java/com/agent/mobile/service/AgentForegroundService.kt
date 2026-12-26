@@ -18,6 +18,8 @@ import android.util.Log
 import android.os.PowerManager
 import com.agent.mobile.data.network.TermuxBridgeClient
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 
 class AgentForegroundService : Service {
@@ -32,6 +34,8 @@ class AgentForegroundService : Service {
         const val ACTION_UPDATE = "com.agent.mobile.ACTION_UPDATE"
         const val EXTRA_TITLE = "extra_title"
         const val EXTRA_MESSAGE = "extra_message"
+        private const val WAKE_LOCK_LIMIT_MS = 2 * 60 * 60_000L
+        internal const val WAKE_LOCK_RENEW_MS = 60 * 60_000L
 
         fun start(context: Context) {
             try {
@@ -83,17 +87,26 @@ class AgentForegroundService : Service {
     private fun followRuns() {
         if (runsJob?.isActive == true) return
         runsJob = serviceScope.launch {
-            com.agent.mobile.agent.RunRegistry.active.collect { runs ->
+            com.agent.mobile.agent.RunRegistry.active.collectLatest { runs ->
+                val (title, message) = ongoingText(runs)
+                updateOngoing(title, message)
                 if (runs.isEmpty()) {
                     releaseWakeLock()
-                    updateOngoing("AMC – AI Mobile Center", "Ready. No agent is working.")
                 } else {
-                    acquireWakeLock()
-                    val first = runs.first().title.ifBlank { "Agent task" }
-                    updateOngoing("AMC is working", if (runs.size == 1) first else "$first (+${runs.size - 1} more)")
+                    // The lock has a time limit as a safety net; long runs renew it well before that.
+                    while (true) {
+                        acquireWakeLock()
+                        delay(WAKE_LOCK_RENEW_MS)
+                    }
                 }
             }
         }
+    }
+
+    private fun ongoingText(runs: List<com.agent.mobile.agent.RunRegistry.ActiveRun>): Pair<String, String> {
+        if (runs.isEmpty()) return "AMC – AI Mobile Center" to "Ready. No agent is working."
+        val first = runs.first().title.ifBlank { "Agent task" }
+        return "AMC is working" to if (runs.size == 1) first else "$first (+${runs.size - 1} more)"
     }
 
     private fun updateOngoing(title: String, message: String) {
@@ -116,10 +129,8 @@ class AgentForegroundService : Service {
             }
         }
         try {
-            if (serviceWakeLock?.isHeld == false) {
-                serviceWakeLock?.acquire(2 * 60 * 60 * 1000L) // re-acquired while runs continue
-                Log.d(TAG, "Foreground service WakeLock acquired")
-            }
+            // Not reference counted: acquiring again while held restarts the time limit.
+            serviceWakeLock?.acquire(WAKE_LOCK_LIMIT_MS)
         } catch (e: Exception) {
             Log.e(TAG, "Failed to acquire service wake lock: ${e.message}", e)
         }
@@ -156,18 +167,27 @@ class AgentForegroundService : Service {
 
         followRuns()
 
-        val title = intent?.getStringExtra(EXTRA_TITLE) ?: "AMC – AI Mobile Center"
-        val message = intent?.getStringExtra(EXTRA_MESSAGE) ?: "Autonomous agent ready"
+        val (defaultTitle, defaultMessage) = ongoingText(com.agent.mobile.agent.RunRegistry.active.value)
+        val title = intent?.getStringExtra(EXTRA_TITLE) ?: defaultTitle
+        val message = intent?.getStringExtra(EXTRA_MESSAGE) ?: defaultMessage
 
         val notification = buildNotification(title, message)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(
-                NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
-            )
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+                )
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+        } catch (e: Exception) {
+            // Android refuses it after a restart in the background (12+) or once the daily limit for
+            // data sync services is used up (15+). Without this the whole app would crash.
+            Log.e(TAG, "Could not enter the foreground: ${e.message}", e)
+            stopSelf()
+            return START_NOT_STICKY
         }
         return START_STICKY
     }

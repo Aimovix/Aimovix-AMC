@@ -49,6 +49,8 @@ class AgentWorkflowWorker(
 
         sendNotification(title, "Running command: $command...")
 
+        // Once the command was handed over it may have run: never repeat it because of a later error.
+        var started = false
         return try {
             CommandSecurityFilter.setCustomRules(prefs.loadWhitelist(), prefs.loadBlacklist(), prefs.loadStrictMode())
             val assessment = CommandSecurityFilter.analyze(command)
@@ -79,6 +81,7 @@ class AgentWorkflowWorker(
                     sendNotification("⚠️ Offline ($title)", "Termux bridge is not reachable.")
                     return if (runAttemptCount < 3) Result.retry() else Result.failure()
                 }
+                started = true
                 bridge.executeCommand(command, timeoutMs = 60_000L)
             } finally {
                 bridge.disconnect()
@@ -105,20 +108,18 @@ class AgentWorkflowWorker(
                 "Execution failed (Code ${result.exitCode})\n${result.stderr.take(120)}"
             }
 
-            sendNotification("✅ $title", summary)
+            sendNotification(if (result.exitCode == 0) "✅ $title" else "⚠️ $title", summary)
             if (result.exitCode == 0) Result.success() else Result.failure()
         } catch (e: CancellationException) {
             throw e
-        } catch (e: IllegalStateException) {
-            Log.w(TAG, "Keystore locked or secure storage unavailable during workflow: ${e.message}. Retrying...")
-            Result.retry()
-        } catch (e: GeneralSecurityException) {
-            Log.w(TAG, "Keystore security exception during workflow: ${e.message}. Retrying...")
-            Result.retry()
         } catch (e: Exception) {
+            if (!started && (e is IllegalStateException || e is GeneralSecurityException)) {
+                Log.w(TAG, "Secure storage unavailable during workflow: ${e.message}. Retrying...")
+                return Result.retry()
+            }
             Log.e(TAG, "Background workflow failed: ${e.message}", e)
             sendNotification("⚠️ Error ($title)", e.localizedMessage ?: "Unknown error")
-            if (runAttemptCount < 3) Result.retry() else Result.failure()
+            if (!started && runAttemptCount < 3) Result.retry() else Result.failure()
         }
     }
 
@@ -150,7 +151,8 @@ class AgentWorkflowWorker(
             }
         }
         try {
-            notificationManager.notify(NOTIFICATION_ID, notification)
+            // Tagged per workflow, so results of different workflows do not replace each other.
+            notificationManager.notify(id.toString(), NOTIFICATION_ID, notification)
         } catch (e: SecurityException) {
             Log.w(TAG, "SecurityException sending notification: ${e.message}")
         }

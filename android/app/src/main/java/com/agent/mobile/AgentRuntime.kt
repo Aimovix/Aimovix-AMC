@@ -91,7 +91,9 @@ class AndroidAgentPlatform(
     override fun isAppInForeground(): Boolean {
         val info = android.app.ActivityManager.RunningAppProcessInfo()
         android.app.ActivityManager.getMyMemoryState(info)
-        return info.importance <= android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_VISIBLE
+        // Only the app on screen counts. A running foreground service (importance 125) or a bound one
+        // (e.g. phone control) also makes the process "important", but nobody sees the approval card.
+        return info.importance == android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND
     }
 
     override fun scheduleAgentTask(title: String, prompt: String, delayMinutes: Long, repeatEveryMinutes: Long): String =
