@@ -99,6 +99,19 @@
             </intent-filter>
         </service>
 
+        <!-- Home screen widget "Ask AMC": new task, and Stop while agents work. -->
+        <receiver
+            android:name=".entry.AskAmcWidget"
+            android:exported="false"
+            android:label="@string/share_to_amc">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_ask_amc" />
+        </receiver>
+
         <!-- WorkManager foreground workers (local model setup) run as data sync. -->
         <service
             android:name="androidx.work.impl.foreground.SystemForegroundService"

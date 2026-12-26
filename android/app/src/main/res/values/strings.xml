@@ -26,4 +26,10 @@
     <string name="shortcut_stop_all_short">Stop agents</string>
     <string name="shortcut_stop_all_long">Stop all AMC agents</string>
     <string name="tile_stop_agents">Stop AMC agents</string>
+    <string name="widget_description">Start a new task with one tap and stop running agents.</string>
+    <string name="widget_ready">Tap to start a new task</string>
+    <plurals name="widget_running">
+        <item quantity="one">%d task is running</item>
+        <item quantity="other">%d tasks are running</item>
+    </plurals>
 </resources>

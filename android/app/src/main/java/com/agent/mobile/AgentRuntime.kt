@@ -53,6 +53,12 @@ class AgentRuntime private constructor(context: Context) {
     /** Starts the Termux bridge through RUN_COMMAND when it is not reachable. */
     val bridgeStarter = com.agent.mobile.core.termux.BridgeStarter(appContext)
 
+    init {
+        com.agent.mobile.entry.AskAmcWidget.follow(
+            appContext, kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.Default)
+        )
+    }
+
     companion object {
         @Volatile
         private var instance: AgentRuntime? = null

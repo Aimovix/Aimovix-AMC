@@ -23,4 +23,10 @@
     <string name="shortcut_stop_all_short">Agenten stoppen</string>
     <string name="shortcut_stop_all_long">Alle AMC-Agenten stoppen</string>
     <string name="tile_stop_agents">AMC-Agenten stoppen</string>
+    <string name="widget_description">Neue Aufgabe mit einem Tipp starten und laufende Agenten stoppen.</string>
+    <string name="widget_ready">Tippen für eine neue Aufgabe</string>
+    <plurals name="widget_running">
+        <item quantity="one">%d Aufgabe läuft</item>
+        <item quantity="other">%d Aufgaben laufen</item>
+    </plurals>
 </resources>
