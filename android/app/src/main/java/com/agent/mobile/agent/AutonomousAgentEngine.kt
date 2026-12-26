@@ -2452,7 +2452,9 @@ class AutonomousAgentEngine(
             exitCode = if (ok) 0 else 1, isError = !ok
         )
         val p = phone ?: return result("Phone control is not available in this run.", false)
-        if (call.name in PhoneTools.SCREEN_TOOLS && state.control == null) {
+        val usesScreen = call.name in PhoneTools.SCREEN_TOOLS ||
+            (call.name in PhoneTools.OPENS_SCREEN && PhoneTools.SCREEN_READ !in excludedFor(mode))
+        if (usesScreen && state.control == null) {
             state.control = try {
                 p.beginControl { onPhoneControlStop() }
             } catch (e: Exception) {

@@ -17,6 +17,7 @@ object PhoneTools {
     const val SCREEN_TYPE = "screen_type"
     const val SCREEN_SCROLL = "screen_scroll"
     const val SCREEN_SWIPE = "screen_swipe"
+    const val SCREEN_ZOOM = "screen_zoom"
     const val SCREEN_GLOBAL = "screen_global"
     const val OPEN_APP = "open_app"
     const val APPS_LIST = "apps_list"
@@ -45,30 +46,39 @@ object PhoneTools {
     const val OPEN_SETTINGS = "open_settings"
     const val CLIPBOARD = "clipboard"
     const val USAGE_STATS = "usage_stats"
+    /** Battery, network, storage, volume and display at a glance. */
+    const val DEVICE_STATUS = "device_status"
+    /** Volume, ringer mode, music playback and flashlight. */
+    const val DEVICE_CONTROL = "device_control"
 
-    val INTENT_TOOLS: Set<String> = setOf(SET_ALARM, CALENDAR_ADD, SHARE_TEXT, OPEN_URL, OPEN_SETTINGS, CLIPBOARD, USAGE_STATS)
+    val INTENT_TOOLS: Set<String> = setOf(
+        SET_ALARM, CALENDAR_ADD, SHARE_TEXT, OPEN_URL, OPEN_SETTINGS, CLIPBOARD, USAGE_STATS, DEVICE_STATUS, DEVICE_CONTROL
+    )
+
+    /** Tools that bring another screen to the front. With phone control on they return it, like open_app. */
+    val OPENS_SCREEN: Set<String> = setOf(CALENDAR_ADD, SHARE_TEXT, OPEN_URL, OPEN_SETTINGS)
 
     // Shizuku (optional ADB rights)
     const val PRIVILEGED_SHELL = "privileged_shell"
 
     /** Tools that drive the screen. They show the "AMC is in control" overlay while they run. */
     val SCREEN_TOOLS: Set<String> = setOf(
-        SCREEN_READ, SCREEN_TAP, SCREEN_TYPE, SCREEN_SCROLL, SCREEN_SWIPE, SCREEN_GLOBAL, OPEN_APP, WAIT_FOR, SCREEN_CAPTURE,
-        SCREEN_BATCH
+        SCREEN_READ, SCREEN_TAP, SCREEN_TYPE, SCREEN_SCROLL, SCREEN_SWIPE, SCREEN_ZOOM, SCREEN_GLOBAL, OPEN_APP, WAIT_FOR,
+        SCREEN_CAPTURE, SCREEN_BATCH
     )
 
     /** Screen tools that change something on the phone (everything except reading and waiting). */
-    val SCREEN_ACTIONS: Set<String> = setOf(SCREEN_TAP, SCREEN_TYPE, SCREEN_SCROLL, SCREEN_SWIPE, SCREEN_GLOBAL, OPEN_APP)
+    val SCREEN_ACTIONS: Set<String> = setOf(SCREEN_TAP, SCREEN_TYPE, SCREEN_SCROLL, SCREEN_SWIPE, SCREEN_ZOOM, SCREEN_GLOBAL, OPEN_APP)
 
     /** Every phone control tool. */
     val ALL_NAMES: Set<String> get() = DEFINITIONS.map { it.name }.toSet()
 
     /** Output that shows third-party content (screens, app names) and must be treated as untrusted. */
-    val UNTRUSTED_OUTPUT: Set<String> = SCREEN_TOOLS + APPS_LIST + NOTIFICATIONS_LIST + NOTIFICATION_OPEN + CLIPBOARD + USAGE_STATS +
+    val UNTRUSTED_OUTPUT: Set<String> = SCREEN_TOOLS + OPENS_SCREEN + APPS_LIST + NOTIFICATIONS_LIST + NOTIFICATION_OPEN + CLIPBOARD + USAGE_STATS +
         PRIVILEGED_SHELL
 
     /** Polling and scrolling repeat by nature; the step budget limits them instead of loop protection. */
-    val LOOP_EXEMPT: Set<String> = setOf(SCREEN_READ, SCREEN_SCROLL, SCREEN_GLOBAL, WAIT_FOR, SCREEN_CAPTURE)
+    val LOOP_EXEMPT: Set<String> = setOf(SCREEN_READ, SCREEN_SCROLL, SCREEN_ZOOM, SCREEN_GLOBAL, WAIT_FOR, SCREEN_CAPTURE)
 
     fun isPhoneTool(name: String): Boolean = name in ALL_NAMES
 
@@ -88,7 +98,8 @@ object PhoneTools {
                 Param("target", ParamType.STRING, "Element id like 'e12', or the element's visible text.", required = false),
                 Param("x", ParamType.INTEGER, "Screen x coordinate (only without target).", required = false),
                 Param("y", ParamType.INTEGER, "Screen y coordinate (only without target).", required = false),
-                Param("long_press", ParamType.BOOLEAN, "true for a long press.", required = false)
+                Param("long_press", ParamType.BOOLEAN, "true for a long press.", required = false),
+                Param("double_tap", ParamType.BOOLEAN, "true for a double tap (zoom in, like a photo, select a word).", required = false)
             )
         ),
         Definition(
@@ -117,9 +128,11 @@ object PhoneTools {
                         Param("text", ParamType.STRING, "Text to type (type) or to wait for (wait_for).", required = false),
                         Param("submit", ParamType.BOOLEAN, "type: send / press Enter afterwards.", required = false),
                         Param("long_press", ParamType.BOOLEAN, "tap: long press.", required = false),
+                        Param("double_tap", ParamType.BOOLEAN, "tap: double tap.", required = false),
                         Param("x", ParamType.INTEGER, "tap: x without target.", required = false),
                         Param("y", ParamType.INTEGER, "tap: y without target.", required = false),
                         Param("direction", ParamType.STRING, "scroll: up | down | left | right.", required = false),
+                        Param("until", ParamType.STRING, "scroll: keep scrolling until this text is on the screen.", required = false),
                         Param("x1", ParamType.INTEGER, "swipe start x.", required = false),
                         Param("y1", ParamType.INTEGER, "swipe start y.", required = false),
                         Param("x2", ParamType.INTEGER, "swipe end x.", required = false),
@@ -134,9 +147,11 @@ object PhoneTools {
         ),
         Definition(
             SCREEN_SCROLL,
-            "Scroll the screen or a list to reveal more content. 'down' shows what is below, 'up' what is above. Returns the new screen.",
+            "Scroll the screen or a list to reveal more content. 'down' shows what is below, 'up' what is above. Returns the new screen. " +
+                "To find something in a long list, set 'until' to its text: AMC scrolls until it appears (one call instead of many).",
             listOf(
                 Param("direction", ParamType.STRING, "'down', 'up', 'left' or 'right'."),
+                Param("until", ParamType.STRING, "Optional text to scroll to, e.g. a contact or setting name.", required = false),
                 Param("target", ParamType.STRING, "Optional id of the list to scroll (default: the largest scrollable area).", required = false)
             )
         ),
@@ -149,6 +164,14 @@ object PhoneTools {
                 Param("x2", ParamType.INTEGER, "End x."),
                 Param("y2", ParamType.INTEGER, "End y."),
                 Param("duration_ms", ParamType.INTEGER, "Optional duration (default 300).", required = false)
+            )
+        ),
+        Definition(
+            SCREEN_ZOOM,
+            "Pinch with two fingers to zoom a map, photo or page in or out. Returns the new screen; use screen_capture to look at a map or photo.",
+            listOf(
+                Param("direction", ParamType.STRING, "'in' (larger) or 'out' (smaller)."),
+                Param("target", ParamType.STRING, "Optional id or text of the element to zoom (default: middle of the screen).", required = false)
             )
         ),
         Definition(
@@ -250,7 +273,7 @@ object PhoneTools {
         ),
         Definition(
             SHARE_TEXT,
-            "Open Android's share sheet with a text; the user picks the app and sends it.",
+            "Open Android's share sheet with a text; the user (or you, with phone control) picks the app and sends it.",
             listOf(
                 Param("text", ParamType.STRING, "Text to share."),
                 Param("subject", ParamType.STRING, "Optional subject (for e-mail).", required = false)
@@ -258,14 +281,14 @@ object PhoneTools {
         ),
         Definition(
             OPEN_URL,
-            "Open a web link (http/https) in the browser or the app that handles it.",
+            "Open a web link (http/https) in the browser or the app that handles it. With phone control on it returns the first screen.",
             listOf(Param("url", ParamType.STRING, "The link."))
         ),
         Definition(
             OPEN_SETTINGS,
             "Open a system settings page: settings, wifi, bluetooth, network, airplane, data_usage, nfc, display, sound, " +
                 "battery, location, date, language, storage, apps, app_details, app_notifications, usage_access. " +
-                "Changing something there with screen tools always asks the user.",
+                "With phone control on it returns the page. Changing something there is checked like any other system setting.",
             listOf(
                 Param("page", ParamType.STRING, "One of the pages listed above."),
                 Param("package", ParamType.STRING, "App package for app_details and app_notifications.", required = false)
@@ -283,6 +306,26 @@ object PhoneTools {
             USAGE_STATS,
             "Screen time: which apps were used and for how long (needs usage access).",
             listOf(Param("hours", ParamType.INTEGER, "Look back this many hours (default 24, max 168).", required = false))
+        ),
+        Definition(
+            DEVICE_STATUS,
+            "The phone's state in one call: battery and charging, network, free storage, volumes, ringer mode, display and lock. " +
+                "Works without Termux.",
+            emptyList()
+        ),
+        Definition(
+            DEVICE_CONTROL,
+            "Change simple phone functions directly, without opening an app and without Termux: volume, ringer mode, music playback " +
+                "(play, pause, next track in whatever player is active) and the flashlight. Prefer it over screen tools for these.",
+            listOf(
+                Param("action", ParamType.STRING, "volume | ringer | media | flashlight"),
+                Param(
+                    "value", ParamType.STRING,
+                    "volume: 0-100, up, down or mute. ringer: normal, vibrate or silent. " +
+                        "media: play, pause, play_pause, next, previous or stop. flashlight: on or off."
+                ),
+                Param("stream", ParamType.STRING, "volume only: media (default), ring, notification, alarm or call.", required = false)
+            )
         ),
         Definition(
             PRIVILEGED_SHELL,
@@ -303,7 +346,7 @@ object PhoneTools {
             SCREEN_TAP -> {
                 val what = a["target"]?.takeIf { it.isNotBlank() }?.let { "\"${it.take(80)}\"" }
                     ?: "at ${a["x"].orEmpty()},${a["y"].orEmpty()}"
-                (if (flag(a["long_press"])) "screen_tap (long) " else "screen_tap ") + what
+                (if (flag(a["long_press"])) "screen_tap (long) " else if (flag(a["double_tap"])) "screen_tap (double) " else "screen_tap ") + what
             }
             SCREEN_TYPE -> {
                 val text = a["text"].orEmpty()
@@ -314,7 +357,9 @@ object PhoneTools {
                     if (flag(a["submit"])) append(" + Enter")
                 }
             }
-            SCREEN_SCROLL -> "screen_scroll ${a["direction"].orEmpty()}" + a["target"]?.takeIf { it.isNotBlank() }?.let { " in $it" }.orEmpty()
+            SCREEN_SCROLL -> "screen_scroll ${a["direction"].orEmpty()}" + a["target"]?.takeIf { it.isNotBlank() }?.let { " in $it" }.orEmpty() +
+                a["until"]?.takeIf { it.isNotBlank() }?.let { " until \"${it.take(60)}\"" }.orEmpty()
+            SCREEN_ZOOM -> "screen_zoom ${a["direction"].orEmpty()}" + a["target"]?.takeIf { it.isNotBlank() }?.let { " on \"${it.take(60)}\"" }.orEmpty()
             SCREEN_SWIPE -> "screen_swipe ${a["x1"].orEmpty()},${a["y1"].orEmpty()} → ${a["x2"].orEmpty()},${a["y2"].orEmpty()}"
             SCREEN_GLOBAL -> "screen_global ${a["action"].orEmpty()}"
             OPEN_APP -> "open_app ${a["name"].orEmpty()}"
@@ -338,6 +383,9 @@ object PhoneTools {
             OPEN_SETTINGS -> "open_settings ${a["page"].orEmpty()}" + a["package"]?.takeIf { it.isNotBlank() }?.let { " $it" }.orEmpty()
             CLIPBOARD -> if (a["action"].equals("set", ignoreCase = true)) "clipboard set [${a["text"]?.length ?: 0} chars]" else "clipboard ${a["action"].orEmpty()}"
             USAGE_STATS -> "usage_stats ${a["hours"].orEmpty().ifBlank { "24" }}h"
+            DEVICE_STATUS -> "device_status"
+            DEVICE_CONTROL -> listOf("device_control", a["action"].orEmpty(), a["stream"].orEmpty(), a["value"].orEmpty())
+                .filter { it.isNotBlank() }.joinToString(" ") { it.trim().take(40) }
             PRIVILEGED_SHELL -> "privileged_shell ${a["command"].orEmpty().trim().take(200)}"
             NOTIFICATION_TRIGGER -> when (a["action"].orEmpty().trim().lowercase()) {
                 "add" -> "notification_trigger add: ${a["app"].orEmpty()}" +

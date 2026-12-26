@@ -47,6 +47,30 @@ class ActionBatchTest {
     }
 
     @Test
+    fun batchesPassOnDoubleTapAndScrollUntil() {
+        val parsed = ActionBatchParser.parse(
+            steps(step("scroll", "direction" to "down", "until" to "Zoe"), step("tap", "target" to "Zoe", "double_tap" to true))
+        )
+        assertNull(parsed.error)
+        assertEquals("Zoe", parsed.steps[0].args["until"])
+        assertEquals("true", parsed.steps[1].args["double_tap"])
+        assertEquals("screen_actions: screen_scroll down until \"Zoe\" → screen_tap (double) \"Zoe\"", PhoneTools.describe(batch(
+            steps(step("scroll", "direction" to "down", "until" to "Zoe"), step("tap", "target" to "Zoe", "double_tap" to true))
+        )))
+    }
+
+    @Test
+    fun aPinchStaysInsideItsAreaAndNeedsSomeRoom() {
+        val area = Bounds(100, 200, 900, 1400)
+        val zoomIn = PinchGesture.of(area, zoomIn = true)!!
+        val zoomOut = PinchGesture.of(area, zoomIn = false)!!
+        (zoomIn + zoomOut).forEach { assertTrue(area.contains(it.startX, it.y) && area.contains(it.endX, it.y)) }
+        assertTrue(zoomIn[1].endX - zoomIn[0].endX > zoomIn[1].startX - zoomIn[0].startX)
+        assertTrue(zoomOut[1].endX - zoomOut[0].endX < zoomOut[1].startX - zoomOut[0].startX)
+        assertNull(PinchGesture.of(Bounds(0, 0, 50, 50), zoomIn = true))
+    }
+
+    @Test
     fun rejectsInvalidBatchesBeforeAnythingRuns() {
         assertNotNull(ActionBatchParser.parse(null).error)
         assertNotNull(ActionBatchParser.parse("not json").error)

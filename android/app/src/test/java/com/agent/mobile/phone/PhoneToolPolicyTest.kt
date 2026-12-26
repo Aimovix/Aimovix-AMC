@@ -321,4 +321,22 @@ class PhoneToolPolicyTest {
         assertTrue(AgentTools.assess(ToolCall(name = PhoneTools.PRIVILEGED_SHELL, arguments = mapOf("command" to "input text ls")), termux).isBlocked)
         assertFalse(assess(call(PhoneTools.SCREEN_GLOBAL, "action" to "home"), termux).isBlocked)
     }
+
+    @Test
+    fun zoomingIsLikeScrollingAndADoubleTapInAChatCanSendAReaction() {
+        val zoom = assess(call(PhoneTools.SCREEN_ZOOM, "direction" to "in"), ctx("com.google.android.apps.maps", "Maps"))
+        assertEquals(RiskLevel.LOW, zoom.level)
+        assertTrue(assess(call(PhoneTools.SCREEN_ZOOM, "direction" to "left"), ctx("com.example.notes")).isBlocked)
+        assertTrue(assess(call(PhoneTools.SCREEN_ZOOM, "direction" to "in"), ctx("com.starfinanz.smob.android.sfinanzstatus", "Sparkasse")).isBlocked)
+
+        val doubleTap = call(PhoneTools.SCREEN_TAP, "target" to "e3", "double_tap" to "true")
+        assertEquals(RiskLevel.MEDIUM, assess(doubleTap, ctx("com.example.photos", "Photos", TargetInfo("Beach"))).level)
+        val inChat = assess(doubleTap, ctx("com.whatsapp", "WhatsApp", TargetInfo("Hello")))
+        assertTrue(inChat.alwaysConfirm)
+        assertNull("Reading the chat does not cover reactions", inChat.grantKey)
+        assertEquals(
+            com.agent.mobile.unattended.UnattendedCategory.SEND_MESSAGES,
+            com.agent.mobile.unattended.ActionClassifier.classify(doubleTap, inChat)
+        )
+    }
 }

@@ -77,7 +77,7 @@ fun PhoneControlChecklist(
 val PHONE_CONTROL_DISCLOSURE: List<Pair<String, String>> = listOf(
     "What it reads" to "The text and buttons of the app in front of you, so the agent can find its way. Never the content " +
         "of password fields. Screenshots only when a task needs one.",
-    "What it does" to "Taps, types, scrolls, swipes and presses Back, Home or Recents, only for tasks you give it.",
+    "What it does" to "Taps, types, scrolls, swipes, zooms and presses Back, Home or Recents, only for tasks you give it.",
     "When" to "Only while the \"AMC is in control\" banner is visible. Its Stop button (and the notification) ends it at once. " +
         "In Telegram and background tasks it is off unless you switch it on in Settings.",
     "Asks you first" to "Sending messages, payments and purchases, installing or removing apps, deleting data, logins, " +

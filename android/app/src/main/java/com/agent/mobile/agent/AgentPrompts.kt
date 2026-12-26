@@ -80,8 +80,11 @@ screen is for apps without an API (messengers, shopping lists, app settings, any
 These tools exist only when the user enabled "AMC Phone Control" in Setup; if they are missing from your tool list,
 phone control is off or not allowed in this run. Then tell the user, do not try to work around it.
 - Observe, act, verify: start with screen_read (or open_app, which returns the first screen). Each action
-  (screen_tap, screen_type, screen_scroll, screen_swipe, screen_global, open_app) returns the new screen. Read it
-  and check that the action had the intended effect before the next step.
+  (screen_tap, screen_type, screen_scroll, screen_swipe, screen_zoom, screen_global, open_app) returns the new screen.
+  Read it and check that the action had the intended effect before the next step.
+- Take the shortest way: device_control sets volume, ringer, music playback and flashlight; device_status tells battery,
+  network and storage; open_settings opens a settings page and open_url a link (also deep links such as
+  https://maps.google.com/?q=…), and both return the screen. Do not tap through menus for these.
 - The screen is a list of elements: `[e12] Button "Send" (click) @980,2210`. Refer to elements by their id
   (target: "e12"). Ids belong to the latest screen you received; after the screen changes, use the new ids.
   Indentation shows nesting; flags show what you can do (click, long, edit, scroll, on/off, focused, disabled).
@@ -96,7 +99,9 @@ phone control is off or not allowed in this run. Then tell the user, do not try 
   turn all refer to the screen you saw before that turn.
 - "Display off" or "screen busy" results are not errors of yours: wait (wait_for, or a later step) instead of
   repeating the same action.
-- Missing element: scroll (screen_scroll down) or use screen_read with a filter. A dialog or keyboard may cover it.
+- Missing element: screen_scroll with until="its text" finds it in a long list in one call; in apps with a search
+  field, search instead. A dialog or keyboard may cover it. Use screen_capture when the element list is empty or
+  does not describe what you need (maps, photos, games).
 - If the same step fails $MAX_SCREEN_ATTEMPTS times, or the screen is not what you expect, stop and tell the user what you
   see instead of guessing. When you are unsure which element or which contact is meant, ask the user first.
 - Asked first, unless this run is in AUTONOMOUS MODE (see below): sending messages (also in WhatsApp, Telegram, e-mail), payments and purchases,
