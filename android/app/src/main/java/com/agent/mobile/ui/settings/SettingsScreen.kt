@@ -75,6 +75,9 @@ fun SettingsScreen(
     var showAdvanced by remember { mutableStateOf(false) }
     var showFallbackSection by remember { mutableStateOf(fallbackProvider != null) }
 
+    // Restoring a backup changes the values behind some cards, so they are built again then.
+    var restoreCount by remember { mutableStateOf(0) }
+
     val scrollState = rememberScrollState()
     val schedulerManager = remember { SchedulerManager(context) }
 
@@ -578,12 +581,14 @@ fun SettingsScreen(
             }
 
             // Section 3b: Autonomy (step budget, heartbeat, memory, scheduled agent tasks)
-            AutonomyCard(
-                agentEngine = agentEngine,
-                preferenceManager = preferenceManager,
-                memoryStore = agentEngine.memoryStore,
-                schedulerManager = schedulerManager
-            )
+            key(restoreCount) {
+                AutonomyCard(
+                    agentEngine = agentEngine,
+                    preferenceManager = preferenceManager,
+                    memoryStore = agentEngine.memoryStore,
+                    schedulerManager = schedulerManager
+                )
+            }
 
             // Section 3c: Messaging channels (Telegram remote control)
             val telegramManager = remember {
@@ -608,11 +613,13 @@ fun SettingsScreen(
             )
 
             // Section 4: Security Cockpit & Guardrails
-            SecurityCockpitCard(
-                agentEngine = agentEngine,
-                preferenceManager = preferenceManager,
-                chatRepository = chatRepository
-            )
+            key(restoreCount) {
+                SecurityCockpitCard(
+                    agentEngine = agentEngine,
+                    preferenceManager = preferenceManager,
+                    chatRepository = chatRepository
+                )
+            }
 
             // Section 4b: try a command against every security mode
             PolicySimulatorCard(remoteScreenControl = remotePhoneControl)
@@ -631,6 +638,21 @@ fun SettingsScreen(
                 CronSyncCard(
                     bridgeClient = bridgeClient,
                     schedulerManager = schedulerManager
+                )
+            }
+
+            // Section 5a: settings backup
+            val runtime = remember { try { com.agent.mobile.AgentRuntime.get(context) } catch (e: IllegalStateException) { null } }
+            if (runtime != null) {
+                com.agent.mobile.ui.settings.components.BackupCard(
+                    backup = remember { com.agent.mobile.data.storage.SettingsBackup(preferenceManager, runtime.memoryStore, runtime.personaStore) },
+                    onRestored = {
+                        agentEngine.reloadSettings()
+                        if (preferenceManager.loadHeartbeatEnabled()) {
+                            schedulerManager.scheduleHeartbeat(preferenceManager.loadHeartbeatIntervalMinutes())
+                        }
+                        restoreCount++
+                    }
                 )
             }
 
@@ -719,6 +741,21 @@ fun SettingsScreen(
                     }
                 }
             }
+
+            // Section 6b: version, updates, feedback
+            val version = remember {
+                try {
+                    context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty()
+                } catch (e: android.content.pm.PackageManager.NameNotFoundException) {
+                    ""
+                }
+            }
+            val updateCheck = remember { com.agent.mobile.data.network.UpdateCheck() }
+            com.agent.mobile.ui.settings.components.AboutCard(
+                version = version,
+                check = { updateCheck.check(it) },
+                onOpenUrl = { openWebPage(context, it) }
+            )
 
             // Section 7: Save Button
             Button(
