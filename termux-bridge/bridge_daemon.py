@@ -281,6 +281,8 @@ def validate_file_path(target_path_str: str, base_cwd: str = DEFAULT_CWD, for_wr
         for part in resolved.parts:
             if part.lower() in sensitive_read_dirs:
                 return resolved, f"Security block: Reading files in sensitive directory '{part}' is forbidden."
+        if resolved.name.lower() == TOKEN_FILE.name:
+            return resolved, "Security block: Reading the bridge token is forbidden."
 
     return resolved, None
 
@@ -317,6 +319,12 @@ LLM_SCRIPT = Path(__file__).with_name("local_model_manager.sh")
 JOBS_DIR = Path(os.environ.get("BRIDGE_JOBS_DIR", str(Path.home() / ".amc" / "jobs")))
 MAX_RUNNING_JOBS = int(os.environ.get("BRIDGE_MAX_JOBS", 8))
 MAX_JOB_OUTPUT_CHUNK = 8 * 1024
+# Finished background jobs (and their log files) kept for later reading; older ones are removed.
+MAX_FINISHED_JOBS = 50
+# A command counts as finished this long after its shell ended, even when a child it left in the
+# background ("server &") still holds the output pipe.
+BACKGROUND_OUTPUT_IDLE = 1.0
+BACKGROUND_OUTPUT_MAX = 10.0
 JOB_ACTIONS = ("job_start", "job_status", "job_stop", "job_list")
 LLM_ACTIONS = ("llm_status", "llm_install", "llm_start", "llm_stop", "llm_cancel", "llm_delete")
 
@@ -377,11 +385,31 @@ class Job:
 JOBS: dict[str, Job] = {}
 
 
+def prune_jobs():
+    """Forget the oldest finished jobs and delete their logs, so neither memory nor storage grows forever."""
+    finished = sorted((j for j in JOBS.values() if not j.running()), key=lambda j: j.finished_at or j.started_at)
+    for job in finished[:-MAX_FINISHED_JOBS]:
+        del JOBS[job.job_id]
+    # Logs of earlier daemon runs have no Job object: go by the files. Only names this daemon writes.
+    logs = []
+    for path in JOBS_DIR.glob("*.log"):
+        job = JOBS.get(path.stem)
+        if len(path.stem) == 8 and all(c in "0123456789abcdef" for c in path.stem) and not (job and job.running()):
+            with suppress(OSError):
+                logs.append((path.stat().st_mtime, path))
+    logs.sort(key=lambda item: item[0])
+    for _, path in logs[:-MAX_FINISHED_JOBS]:
+        if path.stem not in JOBS:
+            with suppress(OSError):
+                path.unlink()
+
+
 async def start_job(command: str, name: str, cwd: str) -> Job:
     running = sum(1 for j in JOBS.values() if j.running())
     if running >= MAX_RUNNING_JOBS:
         raise ValueError(f"Too many background jobs are running ({running}). Stop one first.")
     JOBS_DIR.mkdir(parents=True, exist_ok=True)
+    prune_jobs()
     job = Job(secrets.token_hex(4), (name or command)[:60], command, cwd)
     log = open(job.log_path, "wb")
     try:
@@ -530,10 +558,13 @@ class Execution:
                         char in trimmed for char in ";&|<>\n\x60"
                     ):
                         raw_target = tokens[1] if len(tokens) == 2 else DEFAULT_CWD
+                        if raw_target == "-":
+                            raw_target = session.previous_cwd or cwd
                         target = os.path.expandvars(os.path.expanduser(raw_target))
                         target = os.path.abspath(os.path.join(cwd, target))
                         if not os.path.isdir(target):
                             raise ValueError(f"Directory not found: {target}")
+                        session.previous_cwd = cwd
                         session.cwd = target
                         await session.send("stdout", execution_id=execution_id, data=f"Directory changed to: {target}\n")
                         await session.send("completed", execution_id=execution_id, exit_code=0, cwd=session.cwd)
@@ -557,23 +588,56 @@ class Execution:
                 self.process = await spawning
                 raise
 
+            last_activity = time.monotonic()
+            sending = 0
+
             async def stream(reader, kind):
+                nonlocal last_activity, sending
                 decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
                 while True:
                     chunk = await reader.read(4096)
+                    last_activity = time.monotonic()
                     if not chunk:
                         tail = decoder.decode(b"", final=True)
                         if tail:
                             await session.send(kind, execution_id=execution_id, data=tail)
                         break
-                    await session.send(kind, execution_id=execution_id, data=decoder.decode(chunk))
+                    sending += 1
+                    try:
+                        await session.send(kind, execution_id=execution_id, data=decoder.decode(chunk))
+                    finally:
+                        sending -= 1
+                        last_activity = time.monotonic()
+
+            async def finished() -> bool:
+                """Waits for the command. False: its shell ended, but a background child keeps the output open."""
+                exited_at = None
+                pending = set(readers)
+                while True:
+                    done, pending = await asyncio.wait(pending, timeout=0.2)
+                    for reader in done:
+                        reader.result()
+                    if not pending:
+                        await self.process.wait()
+                        return True
+                    if self.process.returncode is None:
+                        continue
+                    now = time.monotonic()
+                    exited_at = exited_at or now
+                    idle = not sending and now - max(last_activity, exited_at) >= BACKGROUND_OUTPUT_IDLE
+                    if idle or now - exited_at >= BACKGROUND_OUTPUT_MAX:
+                        return False
 
             readers = [
                 asyncio.create_task(stream(self.process.stdout, "stdout")),
                 asyncio.create_task(stream(self.process.stderr, "stderr"))
             ]
             try:
-                await asyncio.wait_for(asyncio.gather(*readers, self.process.wait()), timeout_seconds)
+                if not await asyncio.wait_for(finished(), timeout_seconds):
+                    await session.send(
+                        "stderr", execution_id=execution_id,
+                        data="[AMC] A process started in the background is still running; its further output is not shown. "
+                             "Use a background job to follow it.\n")
             except asyncio.TimeoutError:
                 await self.terminate_process()
                 await session.send("error", execution_id=execution_id, error="Command timed out and was stopped.")
@@ -609,6 +673,7 @@ class BridgeSession:
         self.session_id = secrets.token_hex(8)
         self.websocket = websocket
         self.cwd = DEFAULT_CWD
+        self.previous_cwd: str | None = None
         self.executions: dict[str, Execution] = {}
         self.buffered_output = []
         self.buffered_events = []
@@ -618,33 +683,40 @@ class BridgeSession:
     def is_running(self) -> bool:
         return any(e.is_running() for e in self.executions.values())
 
-    async def attach(self, websocket):
-        """Re-attach a newly connected WebSocket to an existing running session."""
+    async def attach(self, websocket, **hello):
+        """
+        Re-attach a newly connected WebSocket to an existing running session. The client gets the
+        auth_ok message ([hello]) first, then what it missed. "reattached" also names commands that
+        ended meanwhile: their results follow right after it.
+        """
         if self.grace_task is not None and not self.grace_task.done():
             self.grace_task.cancel()
             self.grace_task = None
-        self.websocket = websocket
-        await self.flush_buffered()
-
-    async def flush_buffered(self):
-        """Flush output and events buffered while disconnected."""
-        if self.websocket is None:
+        # Output that arrives meanwhile keeps being buffered, so it cannot overtake older output.
+        self.websocket = None
+        system = await asyncio.to_thread(get_system_info, self.cwd)
+        waiting = {item.get("execution_id") for item in self.buffered_output + self.buffered_events}
+        reattached = sorted(set(self.executions) | {i for i in waiting if i})
+        try:
+            await websocket.send(json.dumps({
+                "type": "auth_ok", "system": system, "cwd": self.cwd, **hello, "reattached": reattached
+            }))
+        except websockets.exceptions.ConnectionClosed:
             return
-        for item in self.buffered_output:
-            try:
-                await self.websocket.send(json.dumps(item))
-            except websockets.exceptions.ConnectionClosed:
-                self.websocket = None
-                return
-        self.buffered_output.clear()
+        if await self.flush_buffered(websocket):
+            self.websocket = websocket
 
-        for item in self.buffered_events:
+    async def flush_buffered(self, websocket) -> bool:
+        """Sends what was buffered while disconnected, each item once. False: this connection closed too."""
+        while self.buffered_output or self.buffered_events:
+            source = self.buffered_output or self.buffered_events
+            item = source.pop(0)
             try:
-                await self.websocket.send(json.dumps(item))
+                await websocket.send(json.dumps(item))
             except websockets.exceptions.ConnectionClosed:
-                self.websocket = None
-                return
-        self.buffered_events.clear()
+                source.insert(0, item)
+                return False
+        return True
 
     async def wait_grace_period(self, duration: float):
         """Wait for reconnect; if grace period expires without reconnection, stop execution."""
@@ -871,22 +943,27 @@ async def handle_connection(websocket):
                 if isinstance(token, str) and AUTH_TOKEN and hmac.compare_digest(
                     token.encode("utf-8"), AUTH_TOKEN.encode("utf-8")
                 ):
-                    authenticated = True
-                    if msg.get("claim") == "own":
+                    if session is not None:
+                        # A repeated auth keeps the session: a new one would orphan its running commands.
+                        matched_session = None
+                    elif msg.get("claim") == "own":
                         matched_session = pop_detached_session_for(msg.get("execution_ids"))
                     else:
                         matched_session = pop_detached_session(msg.get("execution_id"))
+                    authenticated = True
+                    hello = {
+                        "capabilities": ["concurrent_execute", "write_append", "llm", "llm_background_install",
+                                         "claim_own", "jobs"],
+                        "max_frame_bytes": MAX_FRAME_BYTES,
+                    }
                     if matched_session is not None:
                         session = matched_session
-                        await session.attach(websocket)
+                        await session.attach(websocket, **hello)
                     else:
-                        session = BridgeSession(websocket)
-                    info = await asyncio.to_thread(get_system_info, session.cwd)
-                    reattached = sorted(session.executions.keys()) if matched_session is not None else []
-                    await session.send("auth_ok", system=info, cwd=session.cwd,
-                                       capabilities=["concurrent_execute", "write_append", "llm", "llm_background_install",
-                                                     "claim_own", "jobs"],
-                                       max_frame_bytes=MAX_FRAME_BYTES, reattached=reattached)
+                        if session is None:
+                            session = BridgeSession(websocket)
+                        info = await asyncio.to_thread(get_system_info, session.cwd)
+                        await session.send("auth_ok", system=info, cwd=session.cwd, **hello, reattached=[])
                 else:
                     err_msg = json.dumps({"type": "auth_fail", "error": "Authentication failed: invalid token."})
                     with suppress(websockets.exceptions.ConnectionClosed):
