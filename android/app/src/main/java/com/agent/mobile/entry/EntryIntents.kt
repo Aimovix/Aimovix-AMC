@@ -4,8 +4,8 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 
-/** Text (and optionally an image) to put into the chat input, never sent on its own. */
-data class ChatDraft(val text: String, val imageUri: Uri? = null)
+/** Text (and optionally an image or a text file) to put into the chat input, never sent on its own. */
+data class ChatDraft(val text: String, val imageUri: Uri? = null, val fileUri: Uri? = null)
 
 /**
  * Ways into AMC from outside the app (Teil E, E2/E3): "Share to AMC" from other apps, launcher
@@ -20,11 +20,14 @@ object EntryIntents {
     /** Extras of the intent the relay hands to MainActivity. */
     const val EXTRA_DRAFT_TEXT = "com.agent.mobile.extra.DRAFT_TEXT"
     const val EXTRA_DRAFT_IMAGE = "com.agent.mobile.extra.DRAFT_IMAGE"
+    const val EXTRA_DRAFT_FILE = "com.agent.mobile.extra.DRAFT_FILE"
     const val EXTRA_NEW_TASK = "com.agent.mobile.extra.NEW_TASK"
 
     const val MAX_SHARED_CHARS = 20_000
 
-    /** The chat draft of a share intent (text, subject, link or image), or null when it is none. */
+    private const val OWN_PACKAGE = "com.agent.mobile"
+
+    /** The chat draft of a share intent (text, subject, link, image or text file), or null when it is none. */
     fun draftFromShare(action: String?, type: String?, text: CharSequence?, subject: String?, stream: Uri?): ChatDraft? {
         if (action != Intent.ACTION_SEND) return null
         val body = text?.toString()?.trim().orEmpty()
@@ -35,8 +38,9 @@ object EntryIntents {
             else -> title
         }.take(MAX_SHARED_CHARS)
         val image = stream?.takeIf { type?.startsWith("image/") == true }
-        if (combined.isEmpty() && image == null) return null
-        return ChatDraft(combined, image)
+        val file = stream?.takeIf { image == null && TextAttachments.isForeignContent(it, OWN_PACKAGE) }
+        if (combined.isEmpty() && image == null && file == null) return null
+        return ChatDraft(combined, image, file)
     }
 
     fun draftFromShare(intent: Intent): ChatDraft? = draftFromShare(
@@ -51,8 +55,9 @@ object EntryIntents {
         intent ?: return null
         val text = intent.getStringExtra(EXTRA_DRAFT_TEXT)
         val image = intent.getStringExtra(EXTRA_DRAFT_IMAGE)?.let { Uri.parse(it) }
-        if (text == null && image == null) return null
-        return ChatDraft(text.orEmpty(), image)
+        val file = intent.getStringExtra(EXTRA_DRAFT_FILE)?.let { Uri.parse(it) }
+        if (text == null && image == null && file == null) return null
+        return ChatDraft(text.orEmpty(), image, file)
     }
 
     @Suppress("DEPRECATION")

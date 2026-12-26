@@ -637,7 +637,8 @@ class AutonomousAgentEngine(
 
     /** Runs [userMessage] in the open chat. [replaces] are messages of an earlier answer that go away. */
     private fun launchTask(userMessage: ChatMessage, replaces: List<String> = emptyList()) {
-        val userPrompt = userMessage.text
+        // Titles and reports name the request, not the content of an attached file.
+        val userPrompt = com.agent.mobile.entry.TextAttachments.split(userMessage.text).first
         val targetSession = _currentSession.value
         val executionSessionId = targetSession?.id ?: UUID.randomUUID().toString()
 
@@ -987,13 +988,14 @@ class AutonomousAgentEngine(
         return "${resume.note} AMC ran it now (exit code ${raw.exitCode}${if (failed) ", failed" else ""}). Result:\n$guarded\n\nContinue the task."
     }
 
-    private fun drainSteeringQueue(sessionId: String): Boolean {
+    private fun drainSteeringQueue(sessionId: String, guard: InjectionGuard? = null): Boolean {
         var drained = false
         while (true) {
             val queued = steeringQueue.poll() ?: break
             // Re-stamp so DB ordering places it after the tool results that preceded it.
             val msg = queued.copy(timestamp = System.currentTimeMillis())
             _messages.update { it + msg }
+            observeAttachment(guard, msg)
             persistAsync { chatRepository?.saveMessage(sessionId, msg) }
             drained = true
         }
@@ -1068,18 +1070,25 @@ class AutonomousAgentEngine(
      * untrusted content already in the conversation (earlier slots, a trigger's notification)
      * counts as read.
      */
-    private fun buildGuard(): InjectionGuard {
+    internal fun buildGuard(): InjectionGuard {
         val list = _messages.value.filter { it.role != MessageRole.SYSTEM }
         val root = taskRootIndex(list)
         val rootText = list.getOrNull(root)?.text.orEmpty()
         val trusted = rootText.substringBefore("[UNTRUSTED_OUTPUT_START]")
         val guard = InjectionGuard(trusted)
         if (rootText.contains("[UNTRUSTED_OUTPUT_START]")) guard.observeUntrusted("trigger", rootText.substringAfter("[UNTRUSTED_OUTPUT_START]"))
-        for (m in list) {
+        for ((i, m) in list.withIndex()) {
+            if (i != root) observeAttachment(guard, m)
             val result = m.toolResult ?: continue
             if (m.role == MessageRole.TOOL && isGuardSource(result.toolName, result.command)) guard.observeUntrusted(result.toolName, m.text)
         }
         return guard
+    }
+
+    /** A file attached to a user message is foreign content like any other file. */
+    private fun observeAttachment(guard: InjectionGuard?, m: ChatMessage) {
+        if (m.role != MessageRole.USER || !m.text.contains("[UNTRUSTED_OUTPUT_START]")) return
+        guard?.observeUntrusted("attached file", m.text.substringAfter("[UNTRUSTED_OUTPUT_START]"))
     }
 
     /**
@@ -1207,7 +1216,7 @@ class AutonomousAgentEngine(
     ) {
         var iterations = 0
         while (currentCoroutineContext().isActive) {
-            if (steerable) drainSteeringQueue(executionSessionId)
+            if (steerable) drainSteeringQueue(executionSessionId, state.guard)
             if (iterations >= stepLimit) {
                 state.budgetExhausted = true
                 appendSystemMessage(

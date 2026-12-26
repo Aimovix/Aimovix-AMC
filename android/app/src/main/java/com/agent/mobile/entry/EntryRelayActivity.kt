@@ -39,9 +39,10 @@ abstract class EntryRelayActivity : Activity() {
                 val draft = EntryIntents.draftFromShare(intent) ?: return
                 open {
                     putExtra(EntryIntents.EXTRA_DRAFT_TEXT, draft.text)
-                    draft.imageUri?.let {
-                        putExtra(EntryIntents.EXTRA_DRAFT_IMAGE, it.toString())
-                        // Pass on the read grant of the sharing app for this one image.
+                    draft.imageUri?.let { putExtra(EntryIntents.EXTRA_DRAFT_IMAGE, it.toString()) }
+                    draft.fileUri?.let { putExtra(EntryIntents.EXTRA_DRAFT_FILE, it.toString()) }
+                    (draft.imageUri ?: draft.fileUri)?.let {
+                        // Pass on the read grant of the sharing app for this one file.
                         setDataAndType(it, intent.type)
                         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                     }

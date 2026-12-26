@@ -4,23 +4,33 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Description
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.agent.mobile.data.model.ChatMessage
 import com.agent.mobile.data.model.MessageRole
 import com.agent.mobile.data.model.MessageStatus
 import com.agent.mobile.data.model.ToolCall
 import com.agent.mobile.data.model.ToolResult
+import com.agent.mobile.entry.TextAttachment
+import com.agent.mobile.entry.TextAttachments
 import com.agent.mobile.ui.chat.markdown.MarkdownText
 import com.agent.mobile.ui.theme.*
 import kotlinx.coroutines.Dispatchers
@@ -82,13 +92,45 @@ private fun UserMessage(message: ChatMessage, modifier: Modifier) {
                         )
                     }
                 }
-                if (message.text.isNotEmpty()) {
-                    Text(text = message.text, style = MaterialTheme.typography.bodyLarge, color = TextWhite)
+                val (typed, file) = remember(message.text) { TextAttachments.split(message.text) }
+                if (typed.isNotEmpty()) {
+                    Text(text = typed, style = MaterialTheme.typography.bodyLarge, color = TextWhite)
                 }
+                if (file != null) AttachedFile(file, modifier = Modifier.padding(top = if (typed.isEmpty()) 0.dp else 8.dp))
             }
         }
     }
 }
+
+/** An attached text file: one line, tap to look into it. */
+@Composable
+private fun AttachedFile(file: TextAttachment, modifier: Modifier) {
+    var open by remember(file) { mutableStateOf(false) }
+    Surface(onClick = { open = !open }, shape = MaterialTheme.shapes.small, color = DarkCard, modifier = modifier) {
+        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Default.Description, contentDescription = "Attached file", tint = TextSecondary, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = file.name + if (file.truncated) " (cut off)" else "",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = TextWhite,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (open) {
+                Text(
+                    text = file.content.take(ATTACHMENT_PREVIEW_CHARS) + if (file.content.length > ATTACHMENT_PREVIEW_CHARS) "…" else "",
+                    style = CodeStyle,
+                    modifier = Modifier.padding(top = 8.dp)
+                )
+            }
+        }
+    }
+}
+
+private const val ATTACHMENT_PREVIEW_CHARS = 2_000
 
 @Composable
 private fun AssistantMessage(

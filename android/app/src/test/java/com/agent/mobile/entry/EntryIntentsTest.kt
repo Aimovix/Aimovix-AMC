@@ -56,6 +56,21 @@ class EntryIntentsTest {
     }
 
     @Test
+    fun aSharedTextFileIsAttachedButNeverOneOfAmcsOwnFiles() {
+        val log = Uri.parse("content://com.example.files/log.txt")
+        assertEquals(ChatDraft("", null, log), EntryIntents.draftFromShare(share(image = log)))
+        // Another app must not get AMC to read its own private data into the chat.
+        assertNull(EntryIntents.draftFromShare(share(image = Uri.parse("file:///data/data/com.agent.mobile/shared_prefs/x.xml"))))
+        assertNull(EntryIntents.draftFromShare(share(image = Uri.parse("content://com.agent.mobile.fileprovider/x"))))
+
+        val relay = Robolectric.buildActivity(ShareRelayActivity::class.java, share("Why?", image = log)).setup().get()
+        val next = shadowOf(relay).nextStartedActivity
+        assertTrue(next.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION != 0)
+        assertEquals(log, next.data)
+        assertEquals(ChatDraft("Why?", null, log), EntryIntents.draftFromRelay(next))
+    }
+
+    @Test
     fun aShareOpensTheRunningChatWithTheDraftAndNeverSends() {
         val relay = Robolectric.buildActivity(ShareRelayActivity::class.java, share("Summarize this", subject = "Article")).setup().get()
         val next = shadowOf(relay).nextStartedActivity

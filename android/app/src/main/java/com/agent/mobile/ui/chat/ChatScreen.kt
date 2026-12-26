@@ -56,7 +56,10 @@ import com.agent.mobile.agent.AutonomousAgentEngine
 import com.agent.mobile.data.model.*
 import com.agent.mobile.data.network.ProviderKeys
 import com.agent.mobile.data.network.TermuxBridgeClient
+import com.agent.mobile.entry.TextAttachment
+import com.agent.mobile.entry.TextAttachments
 import com.agent.mobile.ui.chat.components.AgentProgressPanel
+import com.agent.mobile.ui.chat.components.PromptTemplateDialog
 import com.agent.mobile.ui.chat.components.ConnectionBanner
 import com.agent.mobile.ui.chat.components.MissingKeyBanner
 import com.agent.mobile.ui.chat.components.ArtifactViewerDialog
@@ -130,6 +133,12 @@ fun ChatScreen(
     var pendingImageBase64 by remember { mutableStateOf<String?>(null) }
     var pendingImageMimeType by remember { mutableStateOf<String?>("image/jpeg") }
     var showAttachMenu by remember { mutableStateOf(false) }
+    var pendingFile by remember { mutableStateOf<TextAttachment?>(null) }
+
+    // The user's own prompts for the quick action bar.
+    val prefs = agentEngine.preferenceManager
+    var templates by remember { mutableStateOf(prefs?.loadPromptTemplates().orEmpty()) }
+    var editedTemplate by remember { mutableStateOf<PromptTemplate?>(null) }
 
     val listState = rememberLazyListState()
     val focusManager = LocalFocusManager.current
@@ -142,6 +151,18 @@ fun ChatScreen(
     val reading by readAloud.speaking.collectAsState()
     DisposableEffect(readAloud) { onDispose { readAloud.shutdown() } }
 
+    suspend fun attachFile(uri: Uri) {
+        when (val outcome = TextAttachments.read(context, uri)) {
+            is TextAttachments.Outcome.Read -> {
+                pendingFile = outcome.file
+                if (outcome.file.truncated) {
+                    android.widget.Toast.makeText(context, "Long file: only the first ${TextAttachments.MAX_CHARS} characters are attached.", android.widget.Toast.LENGTH_LONG).show()
+                }
+            }
+            is TextAttachments.Outcome.Failed -> android.widget.Toast.makeText(context, outcome.message, android.widget.Toast.LENGTH_LONG).show()
+        }
+    }
+
     // A share from another app fills the input; the user decides what to ask and sends it.
     LaunchedEffect(draft) {
         val d = draft ?: return@LaunchedEffect
@@ -153,6 +174,7 @@ fun ChatScreen(
                 pendingImageBitmap = res.third
             }
         }
+        d.fileUri?.let { attachFile(it) }
         onDraftConsumed()
         runCatching { inputFocus.requestFocus() }
     }
@@ -166,7 +188,11 @@ fun ChatScreen(
         }
     }
 
-    // Activity result launchers for camera and gallery
+    // Activity result launchers for files, camera and gallery
+    val fileLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        if (uri != null) coroutineScope.launch { attachFile(uri) }
+    }
+
     val galleryLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
         if (uri != null) {
             coroutineScope.launch {
@@ -206,8 +232,15 @@ fun ChatScreen(
 
     /** Sends the input (keyboard and send button): a task, or an addition to the running one. */
     fun submit() {
-        if (inputText.isBlank() && pendingImageBase64 == null) return
-        val prompt = inputText.trim().ifEmpty { "Analyze the attached image." }
+        val file = pendingFile
+        if (inputText.isBlank() && pendingImageBase64 == null && file == null) return
+        val prompt = inputText.trim().ifEmpty {
+            when {
+                file == null -> "Analyze the attached image."
+                pendingImageBase64 == null -> "Read the attached file and summarize it."
+                else -> "Look at the attached image and file."
+            }
+        }
         val imgB64 = pendingImageBase64
         val mime = pendingImageMimeType
 
@@ -240,9 +273,10 @@ fun ChatScreen(
             focusManager.clearFocus()
             onNavigateSetup()
         } else {
-            val accepted = agentEngine.startTask(prompt, imgB64, mime)
+            val accepted = agentEngine.startTask(TextAttachments.compose(prompt, file), imgB64, mime)
             if (accepted) {
                 inputText = ""
+                pendingFile = null
                 pendingImageBitmap = null
                 pendingImageBase64 = null
                 focusManager.clearFocus()
@@ -629,7 +663,10 @@ fun ChatScreen(
                         // Fill the input rather than sending: the user reads and edits it, then sends.
                         inputText = prompt
                         runCatching { inputFocus.requestFocus() }
-                    }
+                    },
+                    templates = templates,
+                    onAddTemplate = { editedTemplate = PromptTemplate("", inputText.trim().take(PromptTemplate.MAX_PROMPT_CHARS)) },
+                    onEditTemplate = { editedTemplate = it }
                 )
 
                 // Modern Floating Input Container with Vision Attachment
@@ -640,6 +677,8 @@ fun ChatScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.fillMaxWidth()) {
+                        pendingFile?.let { file -> PendingFileChip(file, onRemove = { pendingFile = null }) }
+
                         // Pending Image Preview Chip
                         if (pendingImageBitmap != null) {
                             Row(
@@ -689,9 +728,9 @@ fun ChatScreen(
                                     modifier = Modifier.size(36.dp)
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Default.AddPhotoAlternate,
-                                        contentDescription = "Attach image",
-                                        tint = if (pendingImageBitmap != null) AccentPrimary else TextMuted,
+                                        imageVector = Icons.Default.AttachFile,
+                                        contentDescription = "Attach an image or file",
+                                        tint = if (pendingImageBitmap != null || pendingFile != null) AccentPrimary else TextMuted,
                                         modifier = Modifier.size(20.dp)
                                     )
                                 }
@@ -717,6 +756,14 @@ fun ChatScreen(
                                             launchPicker(context) { galleryLauncher.launch("image/*") }
                                         }
                                     )
+                                    DropdownMenuItem(
+                                        text = { Text("Attach a text file", color = TextWhite) },
+                                        leadingIcon = { Icon(Icons.Default.Description, contentDescription = null, tint = AccentPrimary) },
+                                        onClick = {
+                                            showAttachMenu = false
+                                            launchPicker(context) { fileLauncher.launch(arrayOf("*/*")) }
+                                        }
+                                    )
                                 }
                             }
 
@@ -727,6 +774,7 @@ fun ChatScreen(
                                     Text(
                                         when {
                                             pendingImageBitmap != null -> "Ask about the image..."
+                                            pendingFile != null -> "Ask about the file..."
                                             isBusy -> "Add instructions while the agent works..."
                                             else -> "Give the agent a task..."
                                         },
@@ -762,7 +810,7 @@ fun ChatScreen(
                             )
 
                             // Send Button
-                            val canSend = inputText.isNotBlank() || pendingImageBase64 != null
+                            val canSend = inputText.isNotBlank() || pendingImageBase64 != null || pendingFile != null
                             val sendColor by animateColorAsState(
                                 targetValue = if (canSend) AccentPrimary else DarkCardElevated,
                                 label = "sendColor"
@@ -805,7 +853,9 @@ fun ChatScreen(
             actionMessage = null
         }
         val edit: () -> Unit = {
-            inputText = message.text
+            val (typed, file) = TextAttachments.split(message.text)
+            inputText = typed
+            pendingFile = file
             pendingImageBase64 = message.imageBase64
             pendingImageMimeType = message.imageMimeType ?: "image/jpeg"
             pendingImageBitmap = message.imageBase64?.let { b64 ->
@@ -826,10 +876,38 @@ fun ChatScreen(
             onEdit = if (isUser && !isBusy) edit else null,
             onReadAloud = if (readable) ({ readAloud.speak(message.text); actionMessage = null }) else null,
             onStopReading = if (readable && reading) ({ readAloud.stop(); actionMessage = null }) else null,
+            onSaveAsPrompt = if (isUser && prefs != null) ({
+                val typed = TextAttachments.split(message.text).first
+                editedTemplate = PromptTemplate("", typed.take(PromptTemplate.MAX_PROMPT_CHARS))
+                actionMessage = null
+            }) else null,
             onRegenerate = if (!isBusy && agentEngine.canRegenerate(message.id)) ({
                 agentEngine.regenerateLastAnswer()
                 actionMessage = null
             }) else null
+        )
+    }
+
+    editedTemplate?.let { edited ->
+        val existing = templates.firstOrNull { it === edited }
+        fun store(list: List<PromptTemplate>) {
+            templates = list
+            prefs?.savePromptTemplates(list)
+            editedTemplate = null
+        }
+        PromptTemplateDialog(
+            initial = edited,
+            takenNames = templates.filter { it !== existing }.map { it.name },
+            onSave = { saved ->
+                when {
+                    existing != null -> store(templates.map { if (it === existing) saved else it })
+                    templates.size >= PromptTemplate.MAX_COUNT ->
+                        android.widget.Toast.makeText(context, "You can save up to ${PromptTemplate.MAX_COUNT} prompts. Delete one first.", android.widget.Toast.LENGTH_LONG).show()
+                    else -> store(listOf(saved) + templates)
+                }
+            },
+            onDelete = existing?.let { { store(templates.filter { it !== existing }) } },
+            onDismiss = { editedTemplate = null }
         )
     }
 
@@ -893,6 +971,29 @@ fun ChatScreen(
                 showModelPickerDialog = false
             }
         )
+    }
+}
+
+/** The text file that will be sent with the next message. */
+@Composable
+internal fun PendingFileChip(file: TextAttachment, onRemove: () -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(Icons.Default.Description, contentDescription = null, tint = AccentPrimary, modifier = Modifier.size(18.dp))
+        Spacer(modifier = Modifier.width(8.dp))
+        Text(
+            text = file.name + if (file.truncated) " (cut off)" else "",
+            style = MaterialTheme.typography.labelLarge,
+            color = TextWhite,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+        IconButton(onClick = onRemove) {
+            Icon(Icons.Default.Close, contentDescription = "Remove file", tint = TextMuted, modifier = Modifier.size(16.dp))
+        }
     }
 }
 
